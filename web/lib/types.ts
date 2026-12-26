@@ -1,0 +1,83 @@
+export type Names = Record<string, string>;
+export type Health = { database: boolean; online: boolean; shards: number | null; age: number | null };
+export type Site = {
+  brand: string; lang: "en" | "ar"; invite: string; health: Health;
+  commands: { name: string; text: string }[]; username: string | null; csrf: string | null;
+};
+export type Shell = {
+  id: string; name: string; brand: string; username: string; csrf: string;
+  manage: boolean; moderate: boolean; support: boolean;
+};
+export type Channel = { id: string; name: string; type: number };
+export type Role = { id: string; name: string; color: number };
+export type Picks = { channels: Channel[]; roles: Role[] };
+
+type FieldBase = { key: string; label: string };
+export type Field = FieldBase & (
+  | { kind: "toggle"; value: boolean }
+  | { kind: "line" | "para"; max: number; value: string }
+  | { kind: "int"; min: number; max: number; value: number }
+  | { kind: "color"; value: number }
+  | { kind: "channel"; types: number[]; value: string }
+  | { kind: "channels"; types: number[]; value: string[] }
+  | { kind: "role"; value: string }
+  | { kind: "roles" | "users"; value: string[] }
+  | { kind: "choice"; choices: { value: string; label: string }[]; value: string }
+);
+export type Form = { module: string; title: string; revision: number; fields: Field[] };
+
+export type Case = { number: number; kind: string; target: string; actor: string; reason: string; status: string; at: number };
+export type Overview = {
+  health: Health; names?: Names; cases?: Case[]; problems?: string[];
+  tickets?: { open: number; unclaimed: number; response: number | null; daily: { at: number; count: number }[] };
+};
+export type Ticket = {
+  id: number; number: number; type: number; opener: string; status: string; priority: number; claimed_by: string | null; at: number;
+};
+export type Reply = { id: number; name: string; body: string };
+export type Tickets = {
+  list: Ticket[]; types: { id: number; name: string }[]; names: Names; manage: boolean; replies: Reply[];
+  stats: { user: string; claimed: number; closed: number; rating: number | null; ratings: number; response: number | null }[];
+  blocks: { user: string; reason: string; at: number }[];
+};
+export type TicketDetail = {
+  id: number; number: number; status: string; priority: number; type: string; at: number; opener: string; claimed_by: string | null;
+  answers: [string, string][]; close_reason: string | null; rating: number | null; rating_comment: string | null; participants: string[];
+  messages: { id: string; bot: boolean; at: string; author: string; text: string; files: number }[] | null; names: Names;
+  notes: { author: string; body: string; at: number }[]; events: { actor: string; text: string; at: number }[]; replies: Reply[];
+};
+export type TicketType = {
+  id: number; revision: number; name: string; description: string; category: string; staff_roles: string[]; log_channel: string | null;
+  accent: number; questions: string[]; enabled: boolean; max_open: number; cooldown: number; inactivity: number; retention: number;
+};
+export type Panel = { id: number; revision: number; title: string; body: string; accent: number; types: number[]; channel: string };
+export type Panels = { form: Form; types: TicketType[]; panels: Panel[]; picks: Picks };
+export type Cases = { list: Case[]; names: Names; key: string };
+export type Reports = {
+  names: Names;
+  reports: { id: number; revision: number; number: number; reporter: string; target: string; reason: string; evidence: string; status: string; notes: string; at: number }[];
+  appeals: { id: number; revision: number; case: number; kind: string; user: string; statement: string; status: string; notes: string; decision: string }[];
+};
+export type Protection = {
+  problems: string[]; names: Names; form: Form; picks: Picks;
+  incidents: { at: number; kind: string; actor: string; detail: string; response: string; simulated: boolean }[];
+};
+export type Automod = { rules: { id: string; name: string; enabled: boolean; ours: boolean }[]; picks: Picks };
+export type RolePanel = { id: number; revision: number; title: string; body: string; roles: string[]; multiple: boolean; channel: string };
+export type Roles = { form: Form; panels: RolePanel[]; picks: Picks };
+export type Levels = {
+  form: Form; picks: Picks; names: Names; top: { user: string; xp: number }[]; weekly: { user: string; xp: number }[];
+  rewards: { level: number; role: string }[]; badges: { id: number; name: string; description: string; metric: string; threshold: number }[];
+};
+export type Giveaways = {
+  form: Form; picks: Picks; list: { id: number; prize: string; status: string; entries: number; ends_at: number; drawn: string[] }[];
+};
+export type Suggestions = {
+  form: Form; picks: Picks; names: Names;
+  list: { id: number; number: number; body: string; status: string; author: string; up: number; down: number; note: string }[];
+};
+export type History = {
+  names: Names; list: { module: string; revision: number; actor: string; at: number; changes: { field: string; before: unknown; after: unknown }[] }[];
+};
+export type Single = { form: Form; picks: Picks };
+export type General = { forms: Form[]; picks: Picks };

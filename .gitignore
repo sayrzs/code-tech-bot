@@ -3,6 +3,6 @@ node_modules/
 .env
 .env.*
 !.env.example
-crates/dashboard/static/app.js
-crates/dashboard/static/icons.svg
-crates/dashboard/static/fonts/
+web/.next/
+web/next-env.d.ts
+*.tsbuildinfo
