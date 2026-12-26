@@ -81,7 +81,16 @@ async fn web(app: App, stop: impl Future<Output = ()> + Send + 'static) -> Resul
     let port: u16 = env("PORT").unwrap_or_else(|_| "8080".into()).parse()?;
     let listener = tokio::net::TcpListener::bind((host.as_str(), port)).await?;
     tracing::info!(address = %listener.local_addr()?, "dashboard listening");
-    let web = Web::new(app, Arc::new(Discord(Arc::new(oauth))), &secret, &client_id);
+    let name = app
+        .discord
+        .me()
+        .await
+        .map(|me| me["username"].as_str().map(str::to_owned));
+    let mut web = Web::new(app, Arc::new(Discord(Arc::new(oauth))), &secret, &client_id);
+    match name {
+        Ok(Some(name)) => web = web.with_brand(&name),
+        other => tracing::warn!(?other, "bot name unavailable, using the default"),
+    }
     axum::serve(
         listener,
         router(web).into_make_service_with_connect_info::<SocketAddr>(),

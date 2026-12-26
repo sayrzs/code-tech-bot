@@ -125,6 +125,19 @@ DATABASE_URL=postgres://user:pass@localhost/demo cargo run -p guild-dashboard --
 | `crates/bot` | Commands, interactions, Gateway events, registration |
 | `crates/dashboard` | Web app, TypeScript, styles and the launcher |
 
+## Website
+
+`/` is a public landing page and `/status` shows whether the dashboard, database and bot are working, from the bot's last heartbeat. Both use the bot's Discord name (read at startup, "Guild Desk" if that fails). Page and card transitions use the browser's View Transitions support; browsers without it, and people who ask for reduced motion, get an instant swap.
+
+## Ticket desk
+
+- Priorities (low, normal, high, urgent), from the ticket card, `/ticket priority` or the dashboard. The queue lists urgent open tickets first and filters by priority.
+- Replies from the dashboard, posted into the ticket channel, with a live view of the latest 50 messages.
+- Saved replies, managed by server managers, sent with `/ticket reply` or picked in the dashboard.
+- Staff notes, visible to the ticket's team only and never posted to Discord.
+- A timeline of opening, claiming, priority changes, replies, closing and deletion.
+- A block list that stops a member opening tickets (`/ticket block`, `/ticket unblock`).
+
 ## Behaviour worth knowing
 
 - Dashboard access: Manage Server gives every page. Moderator roles see cases, reports and appeals. Support roles see their own ticket types. Banned members can appeal at `/appeals`.

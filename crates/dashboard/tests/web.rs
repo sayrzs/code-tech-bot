@@ -529,3 +529,92 @@ async fn uploads_are_checked_and_writes_are_limited(db: PgPool) {
     }
     assert_eq!(last, 429);
 }
+
+#[sqlx::test(migrations = "../shared/migrations")]
+async fn landing_status_and_ticket_desk(db: PgPool) {
+    let site = site(db).await;
+    let anonymous = site.send("GET", "/", &[], String::new()).await;
+    assert_eq!(anonymous.status, 200);
+    assert!(anonymous.body.contains("Guild Desk") && anonymous.body.contains("Bot offline"));
+    sqlx::query("INSERT INTO bot_status VALUES (1,2,0,$1)")
+        .bind(guild_shared::now())
+        .execute(&site.app.db)
+        .await
+        .unwrap();
+    let status = site.send("GET", "/status", &[], String::new()).await;
+    assert!(status.body.contains("Bot online") && status.body.contains("Shards 2"));
+
+    let ticket = site.ticket().await;
+    let agent = site.login(AGENT).await;
+    let owner = site.login(OWNER).await;
+    let act = |name: &str| format!("/guilds/{GUILD}/actions/{name}");
+    let id = ticket.to_string();
+    for (name, extra) in [
+        ("ticket.priority", ("priority", "3")),
+        ("ticket.note", ("note", "check <b>logs</b>")),
+        ("ticket.reply", ("body", "On it")),
+    ] {
+        let done = site.post(&agent, &act(name), &[("id", &id), extra]).await;
+        assert_eq!(done.status, 200, "{name}: {}", done.body);
+    }
+    // Delegated staff cannot manage saved replies or the block list.
+    assert_eq!(
+        site.post(&agent, &act("reply.save"), &[("name", "a"), ("body", "b")])
+            .await
+            .status,
+        403
+    );
+    assert_eq!(
+        site.post(
+            &agent,
+            &act("block.add"),
+            &[("user", MEMBER), ("reason", "x")]
+        )
+        .await
+        .status,
+        403
+    );
+    assert_eq!(
+        site.post(
+            &owner,
+            &act("reply.save"),
+            &[("name", "greet"), ("body", "Hello there")]
+        )
+        .await
+        .status,
+        200
+    );
+    assert_eq!(
+        site.post(
+            &owner,
+            &act("block.add"),
+            &[("user", MEMBER), ("reason", "repeated spam")]
+        )
+        .await
+        .status,
+        200
+    );
+
+    let page = site
+        .get(&agent, &format!("/guilds/{GUILD}/tickets/{ticket}"))
+        .await;
+    for expected in [
+        "Urgent",
+        "check &lt;b&gt;logs",
+        "On it",
+        "priority set to urgent",
+        "greet",
+    ] {
+        assert!(page.body.contains(expected), "{expected}");
+    }
+    let queue = site
+        .get(&owner, &format!("/guilds/{GUILD}/tickets?priority=3"))
+        .await;
+    assert!(
+        queue.body.contains("repeated spam") && queue.body.contains(&format!("tickets/{ticket}\""))
+    );
+    let none = site
+        .get(&owner, &format!("/guilds/{GUILD}/tickets?priority=0"))
+        .await;
+    assert!(none.body.contains("No tickets match."));
+}

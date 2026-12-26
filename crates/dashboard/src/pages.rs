@@ -7,11 +7,14 @@ use axum::{
 };
 use cordforge::Value;
 use guild_shared::{
-    Error, Lang, iso8601, now,
+    Error, Lang,
+    desk::PRIORITIES,
+    iso8601, now,
     perms::{Guild, display_name},
     queue::QueueFilter,
     settings::module,
     str_of,
+    tickets::message_text,
 };
 use maud::{Html, html};
 use std::collections::HashMap;
@@ -61,8 +64,20 @@ impl Page {
     }
 
     fn render(&self, active: &str, title: &str, content: Html) -> Response {
+        self.render_morph(active, title, None, content)
+    }
+
+    /// `morph` names the heading so it grows out of the matching link on the previous page.
+    fn render_morph(
+        &self,
+        active: &str,
+        title: &str,
+        morph: Option<String>,
+        content: Html,
+    ) -> Response {
         let layout = Layout {
             lang: self.lang,
+            brand: &self.web.brand,
             title,
             username: Some(&self.session.username),
             csrf: &self.session.csrf,
@@ -76,7 +91,13 @@ impl Page {
                 support: self.access.allows(Need::Support),
             }),
         };
-        let body = HttpHtml(render(layout, html! { h1 { (title) } (content) }).into_string());
+        let body = HttpHtml(
+            render(
+                layout,
+                html! { h1 data-morph=[morph] { (title) } (content) },
+            )
+            .into_string(),
+        );
         if self.flash {
             (
                 [(header::SET_COOKIE, self.web.set_cookie("flash", "", 0))],
@@ -174,6 +195,13 @@ impl Page {
             .map_or("", |k| self.t(k.1, k.2))
     }
 
+    fn priority(&self, value: i32) -> Html {
+        let name = PRIORITIES
+            .get(value as usize)
+            .map_or("", |t| t.get(self.lang));
+        html! { span class=(format!("tag priority-{value}")) { (name) } }
+    }
+
     fn status(&self, status: &str) -> Html {
         let text = match status {
             "pending" => self.t("Pending", "قيد الإنشاء"),
@@ -219,18 +247,45 @@ pub async fn home(
     headers: HeaderMap,
     raw: axum::extract::RawQuery,
 ) -> Result<Response, Reject> {
-    if web.session(&headers).await?.is_some() {
-        return Ok(Redirect::to("/guilds").into_response());
-    }
+    let session = web.session(&headers).await?;
     let query = Fields::parse(raw.0.unwrap_or_default().as_bytes());
-    Ok(HttpHtml(
-        landing(
-            language(&headers),
-            crate::auth::local_path(query.get("next")),
-        )
-        .into_string(),
-    )
-    .into_response())
+    let next = crate::auth::local_path(query.get("next"));
+    let status = bot_status(&web).await;
+    let invite = format!(
+        "https://discord.com/oauth2/authorize?client_id={}&scope=bot+applications.commands&permissions={}",
+        web.client_id,
+        crate::INVITE_PERMISSIONS
+    );
+    let page = landing(
+        language(&headers),
+        &web.brand,
+        next,
+        session.is_some(),
+        &invite,
+        &status,
+    );
+    Ok(HttpHtml(page.into_string()).into_response())
+}
+
+async fn bot_status(web: &Web) -> Health {
+    let row: Result<Option<(i32, i64)>, _> =
+        sqlx::query_as("SELECT shards, heartbeat_at FROM bot_status WHERE id=1")
+            .fetch_optional(&web.app.db)
+            .await;
+    let database = row.is_ok();
+    let heartbeat = row
+        .ok()
+        .flatten()
+        .map(|(shards, at)| (shards, (now() - at).max(0)));
+    Health {
+        database,
+        heartbeat,
+    }
+}
+
+pub async fn status(State(web): State<Web>, headers: HeaderMap) -> Response {
+    let health = bot_status(&web).await;
+    HttpHtml(status_page(language(&headers), &web.brand, &health).into_string()).into_response()
 }
 
 pub async fn set_language(
@@ -292,6 +347,7 @@ pub async fn servers(State(web): State<Web>, headers: HeaderMap) -> Result<Respo
     };
     let layout = Layout {
         lang,
+        brand: &web.brand,
         title: lang.t("Your servers", "خوادمك"),
         username: Some(&session.username),
         csrf: &session.csrf,
@@ -451,6 +507,7 @@ async fn tickets(p: &Page, query: &HashMap<String, String>) -> Result<Html, Reje
         type_id: get("type").parse().ok(),
         assignee: get("assignee"),
         search: get("q"),
+        priority: get("priority").parse().ok(),
     };
     let list = p.web.app.ticket_queue(&p.guild, &types, &filter).await?;
     let stats = p.web.app.staff_stats(&p.guild, &types).await?;
@@ -484,25 +541,33 @@ async fn tickets(p: &Page, query: &HashMap<String, String>) -> Result<Html, Reje
                     @for t in all.iter().filter(|t| types.contains(&t.id)) { option value=(t.id) selected[get("type") == t.id.to_string()] { (t.name) } }
                 }
             }
+            label { span { (p.t("Priority", "الأولوية")) }
+                select name="priority" {
+                    option value="" { (p.t("Any", "الكل")) }
+                    @for (value, text) in PRIORITIES.iter().enumerate() { option value=(value) selected[get("priority") == value.to_string()] { (text.get(p.lang)) } }
+                }
+            }
             label { span { (p.t("Assignee ID", "معرف المسؤول")) } input name="assignee" value=(get("assignee")) inputmode="numeric" dir="ltr"; }
             button { (icon("search")) (p.t("Apply", "تطبيق")) }
         }
         @if list.is_empty() { (empty(p.t("No tickets match.", "لا توجد تذاكر مطابقة."))) }
         @else {
             div class="scroll" { table {
-                thead { tr { th { "#" } th { (p.t("Type", "النوع")) } th { (p.t("Member", "العضو")) } th { (p.t("Status", "الحالة")) } th { (p.t("Assignee", "المسؤول")) } th { (p.t("Opened", "فتحت")) } } }
+                thead { tr { th { "#" } th { (p.t("Type", "النوع")) } th { (p.t("Member", "العضو")) } th { (p.t("Status", "الحالة")) } th { (p.t("Priority", "الأولوية")) } th { (p.t("Assignee", "المسؤول")) } th { (p.t("Opened", "فتحت")) } } }
                 tbody { @for t in &list {
                     tr {
-                        td { a href=(format!("/guilds/{}/tickets/{}", p.guild, t.id)) { "#" (t.number) } }
+                        td { a data-morph=(format!("ticket-{}", t.id)) href=(format!("/guilds/{}/tickets/{}", p.guild, t.id)) { "#" (t.number) } }
                         td dir="auto" { (type_name(t.type_id)) }
                         td dir="auto" { (name(&names, &t.opener_id)) }
                         td { (p.status(&t.status)) }
+                        td { (p.priority(t.priority)) }
                         td dir="auto" { (t.claimed_by.as_deref().map_or(p.t("Unclaimed", "غير مستلمة"), |id| name(&names, id))) }
                         td { (p.date(t.created_at)) }
                     }
                 } }
             } }
         }
+        @if p.access.manage { (desk_tools(p).await?) }
         section { h2 { (p.t("Staff, last 30 days", "الطاقم خلال 30 يوما")) }
             @if stats.is_empty() { (empty(p.t("No claimed tickets in this period.", "لا توجد تذاكر مستلمة في هذه الفترة."))) }
             @else {
@@ -521,6 +586,58 @@ async fn tickets(p: &Page, query: &HashMap<String, String>) -> Result<Html, Reje
             }
         }
     })
+}
+
+async fn desk_tools(p: &Page) -> Result<Html, Reject> {
+    let replies = p.web.app.saved_replies(&p.guild).await?;
+    let blocks = p.web.app.blocks(&p.guild).await?;
+    let names = p
+        .names(blocks.iter().map(|b| b.user_id.as_str()).collect())
+        .await;
+    Ok(html! {
+        section { h2 { (p.t("Saved replies", "الردود المحفوظة")) }
+            @for r in &replies {
+                details { summary { span dir="auto" { (r.name) } }
+                    p dir="auto" class="quote" { (r.body) }
+                    (p.act("reply.delete", &[("id", r.id.to_string())], html! { button class="danger" { (p.t("Delete", "حذف")) } }))
+                }
+            }
+            details open[replies.is_empty()] { summary { (icon("plus")) (p.t("New saved reply", "رد محفوظ جديد")) }
+                (p.act("reply.save", &[], html! {
+                    label { span { (p.t("Name (used by /ticket reply)", "الاسم (يستخدم مع /ticket reply)")) } input name="name" maxlength="40" required; }
+                    label { span { (p.t("Message", "الرسالة")) } textarea name="body" rows="4" maxlength="1800" required {} }
+                    button class="primary" { (p.t("Save reply", "احفظ الرد")) }
+                }))
+            }
+        }
+        section { h2 { (p.t("Blocked members", "الأعضاء المحظورون من التذاكر")) }
+            @if blocks.is_empty() { (empty(p.t("Nobody is blocked from opening tickets.", "لا أحد محظور من فتح التذاكر."))) }
+            ul class="rows" { @for b in &blocks {
+                li { span dir="auto" { strong { (name(&names, &b.user_id)) } " " (b.reason) } (p.date(b.at))
+                    (p.act("block.remove", &[("user", b.user_id.clone())], html! { button class="quiet" { (p.t("Unblock", "رفع الحظر")) } })) }
+            } }
+            details { summary { (icon("plus")) (p.t("Block a member", "احظر عضوا")) }
+                (p.act("block.add", &[], html! {
+                    label { span { (p.t("User ID", "معرف المستخدم")) } input name="user" inputmode="numeric" dir="ltr" required; }
+                    label { span { (p.t("Reason", "السبب")) } input name="reason" maxlength="300" required; }
+                    button class="danger" { (p.t("Block from tickets", "احظر من التذاكر")) }
+                }))
+            }
+        }
+    })
+}
+
+/// Discord markup reduced to plain text for the web view.
+fn readable(text: &str, people: &HashMap<String, String>) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    for line in text.lines() {
+        out.push(line.trim_start_matches("-# ").trim_start_matches("## "));
+    }
+    people
+        .iter()
+        .fold(out.join("\n").replace("**", ""), |text, (id, name)| {
+            text.replace(&format!("<@{id}>"), name)
+        })
 }
 
 /// A ticket the reader's team handles.
@@ -554,10 +671,32 @@ pub async fn ticket(
                 .collect(),
         )
         .await;
+    let app = &p.web.app;
     let id_field = [("id", t.id.to_string())];
+    let notes = app.notes(&p.guild, id, &p.session.user_id).await?;
+    let events = app.ticket_events(id).await?;
+    let replies = app.saved_replies(&p.guild).await?;
+    let conversation = match t.channel_id.as_deref().filter(|_| t.status == "open") {
+        Some(channel) => {
+            let mut list = app.discord.messages(channel, None).await?;
+            list.truncate(50);
+            list.reverse();
+            Some(list)
+        }
+        None => None,
+    };
+    let people = p
+        .names(
+            notes
+                .iter()
+                .map(|n| n.author_id.as_str())
+                .chain(events.iter().map(|e| e.actor_id.as_str()))
+                .collect(),
+        )
+        .await;
     let user_field = html! { label { span { (p.t("User ID", "معرف المستخدم")) } input name="user" inputmode="numeric" dir="ltr" required; } };
     let content = html! {
-        p class="state" { (p.status(&t.status)) span dir="auto" { (kind.name) " · " (name(&names, &t.opener_id)) } (p.date(t.created_at)) }
+        p class="state" { (p.status(&t.status)) (p.priority(t.priority)) span dir="auto" { (kind.name) " · " (name(&names, &t.opener_id)) } (p.date(t.created_at)) }
         dl class="facts" {
             dt { (p.t("Assignee", "المسؤول")) } dd dir="auto" { (t.claimed_by.as_deref().map_or(p.t("Unclaimed", "غير مستلمة"), |i| name(&names, i))) }
             @for (question, answer) in answers(&t.answers) { dt dir="auto" { (question) } dd dir="auto" { (answer) } }
@@ -565,6 +704,59 @@ pub async fn ticket(
             @if let Some(rating) = t.rating { dt { (p.t("Rating", "التقييم")) } dd { (rating) " / 5 " span dir="auto" { (t.rating_comment.as_deref().unwrap_or("")) } } }
         }
         p { a class="button" href=(format!("/guilds/{}/tickets/{id}/transcript", p.guild)) download { (icon("download")) (p.t("Download transcript", "تنزيل المحادثة")) } }
+        @if let Some(messages) = &conversation {
+            section { h2 { (p.t("Conversation", "المحادثة")) span class="live-dot" title=(p.t("Updates every few seconds", "تتحدث كل بضع ثوان")) {} }
+                ol class="chat" data-live="chat" {
+                    @for m in messages {
+                        @let text = readable(&message_text(m), &people);
+                        @let files = m["attachments"].as_array().map_or(0, Vec::len);
+                        @if !text.is_empty() || files > 0 {
+                            li data-key=(str_of(m, "id")) {
+                                strong dir="auto" { (m["author"]["global_name"].as_str().unwrap_or_else(|| str_of(&m["author"], "username"))) }
+                                p dir="auto" { (text) }
+                                @if files > 0 { small { (files) " " (p.t("attachments", "مرفقات")) } }
+                            }
+                        }
+                    }
+                }
+                (p.act("ticket.reply", &id_field, html! {
+                    @if !replies.is_empty() {
+                        label { span { (p.t("Saved reply", "رد محفوظ")) }
+                            select name="saved" data-fill="body" {
+                                option value="" { (p.t("None", "بدون")) }
+                                @for r in &replies { option value=(r.id) data-body=(r.body) { (r.name) } }
+                            }
+                        }
+                    }
+                    label { span { (p.t("Message", "الرسالة")) } textarea name="body" rows="3" maxlength="1800" {} }
+                    button class="primary" { (icon("send")) (p.t("Send reply", "أرسل الرد")) }
+                }))
+            }
+        }
+        section { h2 { (p.t("Staff notes", "ملاحظات الطاقم")) }
+            p class="hint" { (p.t("Only the support team sees these. They are never posted to Discord.", "يراها فريق الدعم فقط ولا تنشر في Discord.")) }
+            ul class="rows" { @for n in &notes {
+                li { span dir="auto" { strong { (name(&people, &n.author_id)) } " " (n.body) } (p.date(n.at)) }
+            } }
+            (p.act("ticket.note", &id_field, html! {
+                label { span { (p.t("New note", "ملاحظة جديدة")) } textarea name="note" rows="2" maxlength="1500" required {} }
+                button { (p.t("Add note", "أضف ملاحظة")) }
+            }))
+        }
+        section { h2 { (p.t("Timeline", "السجل الزمني")) }
+            ol class="timeline" data-live="timeline" { @for e in &events {
+                li data-key=(format!("{}-{}", e.at, e.en)) {
+                    span dir="auto" { (if p.lang == Lang::Ar { &e.ar } else { &e.en }) " · " (name(&people, &e.actor_id)) }
+                    (p.date(e.at))
+                }
+            } }
+        }
+        (p.act("ticket.priority", &id_field, html! {
+            label { span { (p.t("Priority", "الأولوية")) }
+                select name="priority" { @for (value, text) in PRIORITIES.iter().enumerate() { option value=(value) selected[t.priority == value as i32] { (text.get(p.lang)) } } }
+            }
+            button { (p.t("Set priority", "حدد الأولوية")) }
+        }))
         @if t.status == "open" {
             div class="actions" {
                 (p.act("ticket.claim", &id_field, html! { button class="primary" { (p.t("Claim", "استلام")) } }))
@@ -590,7 +782,7 @@ pub async fn ticket(
         }
     };
     let title = format!("{} #{}", p.t("Ticket", "تذكرة"), t.number);
-    Ok(p.render("tickets", &title, content))
+    Ok(p.render_morph("tickets", &title, Some(format!("ticket-{id}")), content))
 }
 
 fn answers(value: &Value) -> Vec<(String, String)> {
@@ -1176,7 +1368,7 @@ pub async fn appeals(
             "/appeals?ref={}",
             form_urlencoded::byte_serialize(reference.as_bytes()).collect::<String>()
         );
-        return Ok(HttpHtml(landing(lang, &next).into_string()).into_response());
+        return Ok(HttpHtml(sign_in(lang, &web.brand, &next).into_string()).into_response());
     };
     let flash = cookie(&headers, "flash").is_some();
     // Only the applicant's own rows, and never the staff notes.
@@ -1197,6 +1389,7 @@ pub async fn appeals(
     };
     let layout = Layout {
         lang,
+        brand: &web.brand,
         title: lang.t("Appeals", "الاستئنافات"),
         username: Some(&session.username),
         csrf: &session.csrf,

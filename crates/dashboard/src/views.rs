@@ -8,6 +8,7 @@ use serde_json::Value;
 
 pub struct Layout<'a> {
     pub lang: Lang,
+    pub brand: &'a str,
     pub title: &'a str,
     pub username: Option<&'a str>,
     pub csrf: &'a str,
@@ -39,7 +40,7 @@ fn page(lang: Lang, title: &str, body: Html) -> Html {
                 meta name="color-scheme" content="light dark";
                 title { (title) }
                 link rel="stylesheet" href="/static/style.css";
-                script src="/static/app.js" defer {}
+                script src="/static/app.js" defer blocking="render" {}
             }
             body { (body) }
         }
@@ -101,7 +102,7 @@ pub fn render(layout: Layout<'_>, content: Html) -> Html {
                     (icon("menu")) span class="sr" { (t("Menu", "القائمة")) }
                 }
             }
-            a class="brand" href="/guilds" { "Guild Desk" }
+            a class="brand" href="/" { (layout.brand) }
             @if let Some(nav) = &layout.nav { a class="server" href="/guilds" { (nav.name) (icon("chevrons-up-down")) } }
             span class="grow" {}
             (language_link(lang))
@@ -140,13 +141,13 @@ pub fn render(layout: Layout<'_>, content: Html) -> Html {
             data-retry=(t("Try again", "أعد المحاولة"))
             data-saving=(t("Saving", "جار الحفظ")) {}
     };
-    page(lang, &format!("{} · Guild Desk", layout.title), body)
+    page(lang, &format!("{} · {}", layout.title, layout.brand), body)
 }
 
 pub fn error_page(lang: Lang, message: &str) -> Html {
     page(
         lang,
-        "Guild Desk",
+        message,
         html! {
             main class="center" {
                 h1 { (message) }
@@ -156,22 +157,217 @@ pub fn error_page(lang: Lang, message: &str) -> Html {
     )
 }
 
-pub fn landing(lang: Lang, next: &str) -> Html {
-    let login = format!(
+fn login_url(next: &str) -> String {
+    format!(
         "/auth/discord?next={}",
         form_urlencoded::byte_serialize(next.as_bytes()).collect::<String>()
-    );
+    )
+}
+
+/// Shown when a page that needs an identity is opened without one.
+pub fn sign_in(lang: Lang, brand: &str, next: &str) -> Html {
     page(
         lang,
-        "Guild Desk",
+        brand,
         html! {
             main class="center" {
-                h1 { "Guild Desk" }
-                p { (lang.t("Manage tickets, moderation and community settings for your Discord server.",
-                    "أدر التذاكر والإشراف وإعدادات المجتمع لخادمك على Discord.")) }
-                p { a class="button primary" href=(login) { (lang.t("Sign in with Discord", "الدخول عبر Discord")) } }
+                h1 { (brand) }
+                p { a class="button primary" href=(login_url(next)) { (lang.t("Sign in with Discord", "الدخول عبر Discord")) } }
                 p class="hint" { (lang.t("Reads your name and server list only.", "يقرأ اسمك وقائمة خوادمك فقط.")) }
-                p { (language_link(lang)) }
+            }
+        },
+    )
+}
+
+pub struct Health {
+    pub database: bool,
+    /// Shard count and seconds since the bot last reported.
+    pub heartbeat: Option<(i32, i64)>,
+}
+
+impl Health {
+    fn online(&self) -> bool {
+        self.heartbeat.is_some_and(|(_, age)| age < 90)
+    }
+}
+
+fn status_line(lang: Lang, health: &Health) -> Html {
+    let (class, text) = if health.online() {
+        ("pulse ok", lang.t("Bot online", "البوت متصل"))
+    } else {
+        ("pulse bad", lang.t("Bot offline", "البوت غير متصل"))
+    };
+    html! { a class="status-pill" href="/status" data-live="pill" { span class=(class) {} (text) } }
+}
+
+fn public_header(lang: Lang, brand: &str, health: &Health) -> Html {
+    html! {
+        header class="top" {
+            a class="brand" href="/" { (brand) }
+            span class="grow" {}
+            (status_line(lang, health))
+            (language_link(lang))
+        }
+    }
+}
+
+pub fn status_page(lang: Lang, brand: &str, health: &Health) -> Html {
+    let row = |label: &str, ok: bool, detail: String| {
+        html! {
+            li { span class=(if ok { "pulse ok" } else { "pulse bad" }) {} strong { (label) } span class="grow" {} span { (detail) } }
+        }
+    };
+    let up = lang.t("Working", "يعمل");
+    let down = lang.t("Unavailable", "غير متاح");
+    page(
+        lang,
+        &format!("{} · {brand}", lang.t("Status", "الحالة")),
+        html! {
+            (public_header(lang, brand, health))
+            main class="landing narrow" {
+                h1 { (lang.t("Status", "الحالة")) }
+                ul class="status-list" data-live="status" {
+                    (row(lang.t("Dashboard", "لوحة التحكم"), true, up.into()))
+                    (row(lang.t("Database", "قاعدة البيانات"), health.database, if health.database { up.into() } else { down.into() }))
+                    (row(lang.t("Bot", "البوت"), health.online(), match health.heartbeat {
+                        Some((shards, age)) => format!("{} {shards} · {} {age} {}", lang.t("Shards", "الأجزاء"), lang.t("last report", "آخر إشارة قبل"), lang.t("s ago", "ثانية")),
+                        None => lang.t("Has not reported yet", "لم يرسل إشارة بعد").into(),
+                    }))
+                }
+                p class="hint" { (lang.t("This page updates by itself.", "تتحدث هذه الصفحة تلقائيا.")) }
+            }
+        },
+    )
+}
+
+pub fn landing(
+    lang: Lang,
+    brand: &str,
+    next: &str,
+    signed_in: bool,
+    invite: &str,
+    health: &Health,
+) -> Html {
+    let t = |en, ar| lang.t(en, ar);
+    let scenes = [
+        (
+            t("Panel", "اللوحة"),
+            t("Contact support", "تواصل مع الدعم"),
+            t(
+                "Choose a topic to open a private ticket.",
+                "اختر موضوعا لفتح تذكرة خاصة.",
+            ),
+            t("Choose a topic", "اختر موضوعا"),
+        ),
+        (
+            t("Intake", "الاستقبال"),
+            t("Support", "الدعم"),
+            t(
+                "What happened? I cannot see the announcements channel.",
+                "ماذا حدث؟ لا أرى قناة الإعلانات.",
+            ),
+            t("Submit", "إرسال"),
+        ),
+        (
+            t("Ticket", "التذكرة"),
+            "ticket-0042",
+            t(
+                "A private channel for you and the support team. Claimed, high priority.",
+                "قناة خاصة لك ولفريق الدعم. مستلمة، أولوية عالية.",
+            ),
+            t("Close", "إغلاق"),
+        ),
+        (
+            t("Closed", "الإغلاق"),
+            t("Ticket closed", "أغلقت التذكرة"),
+            t(
+                "The transcript is saved. How was the help?",
+                "حفظت المحادثة. كيف كانت المساعدة؟",
+            ),
+            t("Rate support", "قيم الدعم"),
+        ),
+    ];
+    let features = [
+        (
+            "inbox",
+            t("Tickets", "التذاكر"),
+            t(
+                "Panels, intake forms, priorities, staff notes, saved replies, transcripts and ratings.",
+                "لوحات ونماذج وأولويات وملاحظات وردود محفوظة ونسخ وتقييمات.",
+            ),
+        ),
+        (
+            "gavel",
+            t("Moderation", "الإشراف"),
+            t(
+                "Warnings, timeouts, bans, cases, reports and appeals with a full history.",
+                "تحذيرات وإسكات وحظر وقضايا وبلاغات واستئنافات بسجل كامل.",
+            ),
+        ),
+        (
+            "shield",
+            t("Protection", "الحماية"),
+            t(
+                "Anti-nuke, anti-raid, anti-spam and AutoMod, with a safe simulation mode.",
+                "مكافحة التخريب والغارات والإزعاج مع وضع محاكاة آمن.",
+            ),
+        ),
+        (
+            "trophy",
+            t("Community", "المجتمع"),
+            t(
+                "Welcome cards, roles, verification, suggestions, giveaways and levels.",
+                "ترحيب ورتب وتحقق واقتراحات وسحوبات ومستويات.",
+            ),
+        ),
+    ];
+    let actions = html! {
+        div class="actions" {
+            @if signed_in { a class="button primary" href="/guilds" { (t("Open dashboard", "افتح لوحة التحكم")) } }
+            @else { a class="button primary" href=(login_url(next)) { (t("Sign in with Discord", "الدخول عبر Discord")) } }
+            a class="button" href=(invite) { (t("Add to your server", "أضفه إلى خادمك")) }
+        }
+    };
+    page(
+        lang,
+        brand,
+        html! {
+            (public_header(lang, brand, health))
+            main class="landing" {
+                section class="hero" {
+                    div class="rise" {
+                        h1 { (brand) }
+                        p class="lead" { (t("Support tickets, moderation and community tools for your Discord server, in English and Arabic.",
+                            "تذاكر الدعم والإشراف وأدوات المجتمع لخادمك على Discord بالعربية والإنجليزية.")) }
+                        (actions)
+                    }
+                    div class="stage rise" data-stage {
+                        div class="discord" {
+                            @for (n, (_, title, body, action)) in scenes.iter().enumerate() {
+                                div class=(if n == 0 { "scene active" } else { "scene" }) {
+                                    div class=(format!("card tone-{n}")) {
+                                        strong class="scene-title" { (title) }
+                                        p class="scene-body" { (body) }
+                                        span class="scene-action" { (action) }
+                                    }
+                                }
+                            }
+                        }
+                        div class="steps" role="group" aria-label=(t("Ticket steps", "خطوات التذكرة")) {
+                            @for (n, (step, ..)) in scenes.iter().enumerate() {
+                                button type="button" data-step=(n) aria-pressed=(if n == 0 { "true" } else { "false" }) { (step) }
+                            }
+                            button type="button" class="quiet" data-pause aria-pressed="false" { (t("Pause", "إيقاف")) }
+                        }
+                        p class="hint" { (t("An example of the ticket flow.", "مثال على مسار التذكرة.")) }
+                    }
+                }
+                section class="features" {
+                    @for (symbol, title, text) in features {
+                        div class="reveal" { (icon(symbol)) h2 { (title) } p { (text) } }
+                    }
+                }
+                section class="closing reveal" { h2 { (t("Set it up on your server", "جهزه في خادمك")) } (actions) }
             }
         },
     )

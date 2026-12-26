@@ -112,6 +112,28 @@ async fn seed(app: &App) -> Result<(), Box<dyn std::error::Error + Send + Sync>>
         .fetch_one(&app.db)
         .await?;
     app.claim_ticket(GUILD, first, AGENT).await?;
+    app.save_reply(
+        GUILD,
+        ADMIN,
+        "greeting",
+        "Thanks for reaching out. We are looking into it now.",
+    )
+    .await?;
+    app.reply_ticket(
+        GUILD,
+        first,
+        AGENT,
+        "Thanks for reaching out. Which role do you have?",
+    )
+    .await?;
+    app.add_note(
+        GUILD,
+        first,
+        AGENT,
+        "Probably missing the Announcements role.",
+    )
+    .await?;
+    app.set_priority(GUILD, first, AGENT, 2).await?;
     sqlx::query("UPDATE tickets SET first_response_at=created_at+540 WHERE id=$1")
         .bind(first)
         .execute(&app.db)

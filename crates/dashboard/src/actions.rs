@@ -125,6 +125,7 @@ pub async fn action(
     let f = Fields::parse(&body);
     let (need, page) = match name.split('.').next().unwrap_or_default() {
         "ticket" => (Need::Support, "tickets"),
+        "reply" | "block" => (Need::Manage, "tickets"),
         "type" | "panel" => (Need::Manage, "tickets/panels"),
         "case" => (Need::Moderate, "cases"),
         "report" | "appeal" => (Need::Moderate, "reports"),
@@ -144,7 +145,8 @@ pub async fn action(
     let mut back = format!("/guilds/{guild}/{page}");
     match name.as_str() {
         "ticket.claim" | "ticket.release" | "ticket.transfer" | "ticket.close"
-        | "ticket.reopen" | "ticket.delete" | "ticket.add" | "ticket.remove" | "ticket.rename" => {
+        | "ticket.reopen" | "ticket.delete" | "ticket.add" | "ticket.remove" | "ticket.rename"
+        | "ticket.priority" | "ticket.note" | "ticket.reply" => {
             let id = f.int("id")?;
             // The service checks the ticket's own team again against live roles.
             let ticket = app.ticket(g, id).await?;
@@ -154,6 +156,26 @@ pub async fn action(
             back = format!("/guilds/{guild}/tickets/{id}");
             match name.as_str() {
                 "ticket.claim" => app.claim_ticket(g, id, u).await?,
+                "ticket.priority" => {
+                    app.set_priority(g, id, u, f.int("priority")? as i32)
+                        .await?
+                }
+                "ticket.note" => app.add_note(g, id, u, f.get("note")).await?,
+                "ticket.reply" => {
+                    // A typed message wins over the chosen saved reply.
+                    let mut body = f.get("body").trim().to_owned();
+                    if body.is_empty() && !f.get("saved").is_empty() {
+                        let id = f.int("saved")?;
+                        body = app
+                            .saved_replies(g)
+                            .await?
+                            .into_iter()
+                            .find(|r| r.id == id)
+                            .ok_or(Error::NotFound)?
+                            .body;
+                    }
+                    app.reply_ticket(g, id, u, &body).await?
+                }
                 "ticket.release" => app.assign_ticket(g, id, u, None).await?,
                 "ticket.transfer" => {
                     app.assign_ticket(g, id, u, Some(snowflake(f.get("user"))?))
@@ -176,6 +198,13 @@ pub async fn action(
                 }
             }
         }
+        "reply.save" => app.save_reply(g, u, f.get("name"), f.get("body")).await?,
+        "reply.delete" => app.delete_reply(g, u, f.int("id")?).await?,
+        "block.add" => {
+            app.block_member(g, u, f.get("user"), f.get("reason"))
+                .await?
+        }
+        "block.remove" => app.unblock_member(g, u, f.get("user")).await?,
         "type.save" => {
             let input = TypeInput {
                 name: f.get("name").into(),

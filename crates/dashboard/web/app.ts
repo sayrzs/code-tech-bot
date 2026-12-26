@@ -37,6 +37,8 @@ async function send(form: HTMLFormElement, submitter: HTMLElement | null): Promi
       say(result.ok ?? "", "ok");
       // Reload so revisions and lists are current, unless other edits would be lost.
       if (dirty.size === 0) location.assign(result.redirect ?? location.href);
+      // A message that was sent must not stay in the box, ready to be sent twice.
+      else if (/ticket\.(reply|note)$/.test(form.getAttribute("action") ?? "")) form.reset();
     } else {
       // The fields are left as typed so nothing is lost on a conflict or a validation error.
       const extra = response.status === 409 ? ` ${messages.conflict ?? ""}` : "";
@@ -95,3 +97,73 @@ menu?.addEventListener("click", () => {
   menu.setAttribute("aria-expanded", String(open));
   document.body.classList.toggle("nav-open", open);
 });
+
+const still = matchMedia("(prefers-reduced-motion: reduce)");
+
+// Morph between two states where the browser can; swap instantly where it cannot.
+function morph(update: () => void): void {
+  if (!still.matches && "startViewTransition" in document) document.startViewTransition(update);
+  else update();
+}
+
+// Names set from script because the content security policy forbids inline styles.
+for (const element of document.querySelectorAll<HTMLElement>("[data-morph]")) {
+  element.style.viewTransitionName = element.dataset.morph ?? "";
+}
+
+for (const stage of document.querySelectorAll<HTMLElement>("[data-stage]")) {
+  const scenes = stage.querySelectorAll(".scene");
+  const steps = stage.querySelectorAll<HTMLButtonElement>("[data-step]");
+  const pause = stage.querySelector<HTMLButtonElement>("[data-pause]");
+  let current = 0;
+  let paused = still.matches;
+  const show = (next: number) => {
+    current = next;
+    morph(() => {
+      scenes.forEach((scene, n) => scene.classList.toggle("active", n === next));
+      steps.forEach((step, n) => step.setAttribute("aria-pressed", String(n === next)));
+    });
+  };
+  const hold = (value: boolean) => {
+    paused = value;
+    pause?.setAttribute("aria-pressed", String(value));
+  };
+  hold(paused);
+  steps.forEach((step, n) => step.addEventListener("click", () => { hold(true); show(n); }));
+  pause?.addEventListener("click", () => hold(!paused));
+  setInterval(() => {
+    if (!paused && !document.hidden) show((current + 1) % scenes.length);
+  }, 3500);
+}
+
+// Picking a saved reply fills the message box so it can be edited before sending.
+for (const select of document.querySelectorAll<HTMLSelectElement>("select[data-fill]")) {
+  select.addEventListener("change", () => {
+    const target = select.form?.querySelector<HTMLTextAreaElement>(`[name="${select.dataset.fill}"]`);
+    if (target) target.value = select.selectedOptions[0]?.dataset.body ?? "";
+  });
+}
+
+const newest = () => document.querySelectorAll(".chat").forEach((chat) => (chat.scrollTop = chat.scrollHeight));
+newest();
+
+// Refresh marked regions in place, leaving forms and whatever is being typed alone.
+if (document.querySelector("[data-live]")) {
+  setInterval(async () => {
+    if (document.hidden) return;
+    const response = await fetch(location.href).catch(() => null);
+    if (!response?.ok || response.redirected) return;
+    const fresh = new DOMParser().parseFromString(await response.text(), "text/html");
+    const changed: [HTMLElement, HTMLElement][] = [];
+    for (const old of document.querySelectorAll<HTMLElement>("[data-live]")) {
+      const next = fresh.querySelector<HTMLElement>(`[data-live="${old.dataset.live}"]`);
+      if (next && next.innerHTML !== old.innerHTML) changed.push([old, next]);
+    }
+    if (changed.length) {
+      morph(() => {
+        changed.forEach(([old, next]) => old.replaceChildren(...next.childNodes));
+        newest();
+      });
+    }
+  }, 8000);
+}

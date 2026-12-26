@@ -8,6 +8,7 @@ const source = readFileSync(`${root}src/views.rs`, "utf8") + readFileSync(`${roo
 const names = new Set([
   ...[...source.matchAll(/icon\("([a-z0-9-]+)"\)/g)].map((m) => m[1]),
   ...[...source.matchAll(/\("[a-z/]*", "([a-z0-9-]+)", "[A-Z]/g)].map((m) => m[1]),
+  ...[...source.matchAll(/\(\s*"([a-z0-9-]+)",\s*t\("/g)].map((m) => m[1]),
 ]);
 const symbols = [...names].sort().map((name) => {
   const svg = readFileSync(`${modules}lucide-static/icons/${name}.svg`, "utf8");

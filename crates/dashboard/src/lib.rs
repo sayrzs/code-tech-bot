@@ -33,6 +33,7 @@ pub struct Web {
     sealer: Sealer,
     origin: Arc<str>,
     client_id: Arc<str>,
+    brand: Arc<str>,
     pending: Arc<Mutex<PendingLogins>>,
     guild_lists: Arc<Mutex<GuildLists>>,
     rates: Arc<Mutex<HashMap<String, (Instant, u32)>>>,
@@ -215,11 +216,18 @@ impl Web {
             sealer: Sealer::new(session_secret),
             origin,
             client_id: client_id.into(),
+            brand: "Guild Desk".into(),
             pending: Default::default(),
             guild_lists: Default::default(),
             rates: Default::default(),
             access: Default::default(),
         }
+    }
+
+    /// The name shown on every page, normally the bot's own Discord name.
+    pub fn with_brand(mut self, name: &str) -> Self {
+        self.brand = name.into();
+        self
     }
 
     fn pending(&self) -> MutexGuard<'_, PendingLogins> {
@@ -435,6 +443,7 @@ async fn ready(State(web): State<Web>) -> StatusCode {
 pub fn router(web: Web) -> Router {
     Router::new()
         .route("/", get(pages::home))
+        .route("/status", get(pages::status))
         .route("/lang/{code}", get(pages::set_language))
         .route("/auth/discord", get(auth::login))
         .route("/auth/discord/callback", get(auth::callback))
