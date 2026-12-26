@@ -691,15 +691,15 @@ pub fn parse(field: &Field, values: &[String]) -> Result<Value> {
     })
 }
 
+type Cached = HashMap<(String, String), (Instant, Arc<Settings>)>;
+
 #[derive(Clone, Default)]
-pub struct Store(Arc<Mutex<HashMap<(String, String), (Instant, Arc<Settings>)>>>);
+pub struct Store(Arc<Mutex<Cached>>);
 
 const TTL: Duration = Duration::from_secs(30);
 
 impl Store {
-    fn map(
-        &self,
-    ) -> std::sync::MutexGuard<'_, HashMap<(String, String), (Instant, Arc<Settings>)>> {
+    fn map(&self) -> std::sync::MutexGuard<'_, Cached> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
     pub fn invalidate(&self, guild: &str, module: &str) {

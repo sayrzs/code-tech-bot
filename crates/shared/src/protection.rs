@@ -1,7 +1,7 @@
 //! Anti-nuke, anti-raid, anti-spam and Discord AutoMod management.
 //! A guild belongs to exactly one shard, so rate windows live in that process's memory.
 use crate::{
-    App, Error, Result, Text, invalid, now,
+    App, Error, Lang, Result, Text, invalid, now,
     perms::{self, Guild},
     settings::Settings,
     str_of, text_in,
@@ -502,9 +502,8 @@ impl App {
     }
 
     /// Plain-language problems that would stop protection from working.
-    pub async fn diagnostics(&self, guild: &str) -> Result<Vec<String>> {
+    pub async fn diagnostics(&self, guild: &str, lang: Lang) -> Result<Vec<String>> {
         let snapshot = Guild::load(self, guild).await?;
-        let lang = self.lang(guild).await?;
         let mut problems: Vec<String> = snapshot
             .missing_bot_permissions()
             .into_iter()

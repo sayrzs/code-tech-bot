@@ -173,7 +173,7 @@ pub(super) async fn antinuke(i: &In<'_>) -> Result<Reply> {
     i.require(perms::MANAGE_GUILD)?;
     match i.ctx.subcommand().unwrap_or_default() {
         "status" => {
-            let problems = i.app.diagnostics(i.guild).await?;
+            let problems = i.app.diagnostics(i.guild, i.lang).await?;
             let health = if problems.is_empty() {
                 i.t("Permissions look complete.", "الصلاحيات مكتملة.")
                     .to_owned()

@@ -404,3 +404,51 @@ mod tests {
         assert_eq!(week(4 * 86_400), week(3 * 86_400) + 1);
     }
 }
+
+#[cfg(test)]
+mod redis_tests {
+    use crate::{App, discord::fake::Fake};
+    use serde_json::json;
+    use sqlx::PgPool;
+    use std::sync::Arc;
+
+    /// Two processes sharing Redis award one cooldown window once. Needs REDIS_URL.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn cooldown_is_shared_through_redis(db: PgPool) {
+        let Ok(url) = std::env::var("REDIS_URL") else {
+            return;
+        };
+        let namespace = format!("test-{:x}", rand::random::<u64>());
+        let mut processes = Vec::new();
+        for _ in 0..2 {
+            let cache = cordforge::cache::Cache::connect(&url, &namespace)
+                .await
+                .unwrap();
+            processes.push(App::new(
+                db.clone(),
+                Arc::new(Fake::default()),
+                Some(cache),
+                "http://localhost",
+            ));
+        }
+        processes[0]
+            .set_setting("100", "levels", "enabled", json!(true), "2")
+            .await
+            .unwrap();
+        for (id, app) in processes.iter().enumerate() {
+            let message = json!({"id": id.to_string(), "guild_id": "100", "channel_id": "301",
+                "content": "a message long enough to count", "author": {"id": "4"}, "member": {"roles": []}});
+            app.award_xp(&message).await.unwrap();
+        }
+        // The window is held in Redis, not only in the database row.
+        let cache = processes[1].cache.as_ref().unwrap();
+        assert!(
+            !cache
+                .acquire("xp:100:4", std::time::Duration::from_secs(1))
+                .await
+                .unwrap()
+        );
+        let board = processes[0].leaderboard("100", false, 10).await.unwrap();
+        assert_eq!(board[0].messages, 1);
+    }
+}

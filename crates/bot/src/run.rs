@@ -86,7 +86,7 @@ async fn maintenance(app: App, intents: u64, shards: i32) {
             if let Err(error) = app.run_due_jobs().await {
                 tracing::warn!(%error, "job queue unavailable");
             }
-            if count % 6 == 0 {
+            if count.is_multiple_of(6) {
                 let beat = sqlx::query(
                     "INSERT INTO bot_status VALUES (1,$1,$2,$3)
                      ON CONFLICT (id) DO UPDATE SET shards=$1, intents=$2, heartbeat_at=$3",
@@ -100,7 +100,7 @@ async fn maintenance(app: App, intents: u64, shards: i32) {
                     tracing::warn!(%error, "heartbeat not stored");
                 }
             }
-            if count % 60 == 0
+            if count.is_multiple_of(60)
                 && let Err(error) = app.sweep().await
             {
                 tracing::warn!(%error, "sweep failed");

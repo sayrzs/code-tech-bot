@@ -213,6 +213,7 @@ impl App {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn insert_case(
         &self,
         guild: &str,
@@ -945,6 +946,7 @@ impl App {
     }
 
     /// Record a decision. Approval never lifts a sanction by itself.
+    #[allow(clippy::too_many_arguments)]
     pub async fn review_appeal(
         &self,
         guild: &str,
