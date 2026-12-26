@@ -4,8 +4,8 @@ use crate::{
     perms::{self, Guild, Member},
     str_of, text_in,
 };
-use cordforge::components as ui;
 use serde_json::{Value, json};
+use tidewire::components as ui;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Kind {
@@ -399,9 +399,7 @@ impl App {
         };
         let (status, detail) = match &outcome {
             Ok(()) => ("succeeded", String::new()),
-            Err(Error::Discord(
-                e @ (cordforge::Error::Disconnected | cordforge::Error::Http(_)),
-            )) => {
+            Err(Error::Discord(e @ (tidewire::Error::Disconnected | tidewire::Error::Http(_)))) => {
                 if self
                     .sanction_applied(guild_id, target, action.kind)
                     .await

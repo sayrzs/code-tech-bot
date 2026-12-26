@@ -5,7 +5,7 @@ use crate::{
     text_in,
     tickets::{Ticket, TicketType, is_staff},
 };
-use cordforge::components as ui;
+use tidewire::components as ui;
 
 /// Index is the stored value.
 pub const PRIORITIES: [Text; 4] = [

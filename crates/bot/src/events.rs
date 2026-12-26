@@ -1,6 +1,6 @@
 //! Gateway dispatches other than interactions.
-use cordforge::{Value, components as ui};
 use guild_shared::{App, Result, protection::Windows, str_of};
+use tidewire::{Value, components as ui};
 
 async fn member_log(app: &App, guild: &str, user: &str, joined: bool) -> Result<()> {
     let logging = app.settings(guild, "logging").await?;

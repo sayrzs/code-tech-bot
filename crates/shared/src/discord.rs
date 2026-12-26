@@ -1,8 +1,8 @@
-//! The Discord calls the application makes. Production uses Cordforge; tests use a fake.
+//! The Discord calls the application makes. Production uses Tidewire; tests use a fake.
 use crate::Result;
 use async_trait::async_trait;
-use cordforge::{Http, Request};
 use serde_json::{Value, json};
+use tidewire::{Http, Request};
 
 pub type Upload = (String, Vec<u8>);
 
@@ -47,10 +47,10 @@ pub trait Discord: Send + Sync {
     async fn delete_automod_rule(&self, guild: &str, rule: &str, reason: &str) -> Result<()>;
 }
 
-fn missing_is_none(result: cordforge::Result<Value>) -> Result<Option<Value>> {
+fn missing_is_none(result: tidewire::Result<Value>) -> Result<Option<Value>> {
     match result {
         Ok(value) => Ok(Some(value)),
-        Err(cordforge::Error::Api { status: 404, .. }) => Ok(None),
+        Err(tidewire::Error::Api { status: 404, .. }) => Ok(None),
         Err(e) => Err(e.into()),
     }
 }

@@ -1,10 +1,10 @@
 //! The 37 slash commands: names, typed options, default permissions and Arabic descriptions.
-use cordforge::{
+use guild_shared::perms;
+use tidewire::{
     Result, Value,
     commands::{Argument, Command, Kind},
     json,
 };
-use guild_shared::perms;
 
 use Kind::{Boolean, Channel, Integer, Role, String as Str, Subcommand, User};
 

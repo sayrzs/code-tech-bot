@@ -4,9 +4,9 @@ pub mod handlers;
 pub mod manifest;
 pub mod run;
 
-use cordforge::{Value, bot::Context, components, interactions, json};
 use guild_shared::{App, Error, Lang, discord::Upload};
 use std::time::Duration;
+use tidewire::{Value, bot::Context, components, interactions, json};
 
 /// What a handler wants shown. The dispatcher decides how to deliver it.
 #[derive(Debug)]
@@ -30,7 +30,7 @@ impl Reply {
     }
 }
 
-pub fn note(text: &str) -> cordforge::Result<Value> {
+pub fn note(text: &str) -> tidewire::Result<Value> {
     components::message(vec![components::text(text)])
 }
 
@@ -47,7 +47,7 @@ fn public(ctx: &Context) -> bool {
 }
 
 /// Acknowledge within Discord's three seconds, deferring when the work runs long.
-pub async fn interaction(app: &App, ctx: Context) -> cordforge::Result<()> {
+pub async fn interaction(app: &App, ctx: Context) -> tidewire::Result<()> {
     let Some(guild) = ctx.event.data["guild_id"].as_str().map(str::to_owned) else {
         return ctx.private("Use this inside a server.").await;
     };
@@ -78,7 +78,7 @@ pub async fn interaction(app: &App, ctx: Context) -> cordforge::Result<()> {
     deliver(&ctx, reply, deferred).await
 }
 
-async fn deliver(ctx: &Context, reply: Reply, deferred: bool) -> cordforge::Result<()> {
+async fn deliver(ctx: &Context, reply: Reply, deferred: bool) -> tidewire::Result<()> {
     if !deferred {
         return match reply {
             Reply::Private(body) => ctx.respond(interactions::reply(body, true)).await,

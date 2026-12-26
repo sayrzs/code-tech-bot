@@ -7,7 +7,6 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
-use cordforge::Value;
 use guild_shared::{
     Error, invalid,
     moderation::{Kind, Sanction},
@@ -16,6 +15,7 @@ use guild_shared::{
     snowflake,
     tickets::TypeInput,
 };
+use tidewire::Value;
 
 async fn authorize(
     web: &Web,

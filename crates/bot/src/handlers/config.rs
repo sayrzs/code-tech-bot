@@ -1,16 +1,16 @@
 //! Server configuration commands. Each write uses the same revisioned settings as the dashboard.
 use super::{In, text_field};
 use crate::Reply;
-use cordforge::{
-    Value,
-    components::{self as ui, ComponentExt, Select, Style},
-    json,
-};
 use guild_shared::{
     Error, Result, invalid, perms,
     protection::Windows,
     settings::{Kind, module},
     str_of,
+};
+use tidewire::{
+    Value,
+    components::{self as ui, ComponentExt, Select, Style},
+    json,
 };
 
 fn link(i: &In<'_>, page: &str) -> Value {
@@ -561,7 +561,7 @@ pub(super) async fn component(i: &In<'_>, action: &str, args: &[&str]) -> Result
                 .take_confirmation(args.first().copied().unwrap_or_default(), i.guild, i.user)
                 .await?;
             let revision = stored["revision"].as_i64().unwrap_or(-1) as i32;
-            let mut patch = cordforge::Value::Object(Default::default());
+            let mut patch = tidewire::Value::Object(Default::default());
             let accent = i
                 .ctx
                 .answer("accent")

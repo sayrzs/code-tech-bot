@@ -42,15 +42,6 @@ jobs:
       REDIS_URL: redis://127.0.0.1:6379
     steps:
       - uses: actions/checkout@v5
-      - name: Allow Cargo to read the private Cordforge repository
-        env:
-          TOKEN: ${{ secrets.CORDFORGE_TOKEN }}
-        run: |
-          if [ -z "$TOKEN" ]; then
-            echo "::error::Set the CORDFORGE_TOKEN repository secret (read access to sayrzs/discord-library)."
-            exit 1
-          fi
-          git config --global url."https://x-access-token:${TOKEN}@github.com/sayrzs/discord-library".insteadOf "https://github.com/sayrzs/discord-library"
       - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings

@@ -1,7 +1,7 @@
 //! XP, level rewards, badges and leaderboards.
 use crate::{App, Error, Result, invalid, now, perms::Guild, str_of, text_in};
-use cordforge::components as ui;
 use serde_json::{Value, json};
+use tidewire::components as ui;
 
 /// XP needed to finish `level` and reach the next one.
 fn step(level: i64) -> i64 {
@@ -421,7 +421,7 @@ mod redis_tests {
         let namespace = format!("test-{:x}", rand::random::<u64>());
         let mut processes = Vec::new();
         for _ in 0..2 {
-            let cache = cordforge::cache::Cache::connect(&url, &namespace)
+            let cache = tidewire::cache::Cache::connect(&url, &namespace)
                 .await
                 .unwrap();
             processes.push(App::new(

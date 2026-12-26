@@ -6,13 +6,13 @@ use crate::{
     settings::Settings,
     str_of, text_in,
 };
-use cordforge::components as ui;
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, VecDeque},
     sync::Mutex,
     time::{Duration, Instant},
 };
+use tidewire::components as ui;
 
 #[derive(Default)]
 pub struct Windows(Mutex<HashMap<String, VecDeque<(Instant, u64)>>>);

@@ -6,7 +6,6 @@ use axum::{
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Redirect, Response},
 };
-use cordforge::{Value, json};
 use guild_shared::{
     Error, Lang, now,
     perms::{Guild, display_name},
@@ -16,6 +15,7 @@ use guild_shared::{
     tickets::message_text,
 };
 use std::collections::HashMap;
+use tidewire::{Value, json};
 
 type Data = Result<Json<Value>, Reject>;
 type Search = HashMap<String, String>;

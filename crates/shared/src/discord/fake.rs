@@ -49,7 +49,7 @@ fn role(id: &str, name: &str, position: u64, permissions: u64) -> Value {
 }
 
 fn gone() -> Error {
-    Error::Discord(cordforge::Error::Api {
+    Error::Discord(tidewire::Error::Api {
         status: 404,
         code: 10003,
         body: Value::Null,
@@ -129,7 +129,7 @@ impl Fake {
     fn call(&self, name: &'static str, detail: String) -> Result<MutexGuard<'_, State>> {
         let mut state = self.state();
         if state.fail.remove(name) {
-            return Err(Error::Discord(cordforge::Error::Disconnected));
+            return Err(Error::Discord(tidewire::Error::Disconnected));
         }
         state.log.push(format!("{name} {detail}"));
         Ok(state)
@@ -209,7 +209,7 @@ impl Discord for Fake {
         body["guild_id"] = json!(guild);
         state.channels.insert(id, body.clone());
         if std::mem::take(&mut state.lose_create_response) {
-            return Err(Error::Discord(cordforge::Error::Disconnected));
+            return Err(Error::Discord(tidewire::Error::Disconnected));
         }
         Ok(body)
     }

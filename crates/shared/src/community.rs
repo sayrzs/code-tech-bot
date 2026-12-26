@@ -2,8 +2,8 @@
 use crate::{
     App, Error, Result, denied, invalid, now, perms::Guild, settings::Settings, str_of, text_in,
 };
-use cordforge::components::{self as ui, ComponentExt};
 use serde_json::{Value, json};
+use tidewire::components::{self as ui, ComponentExt};
 
 #[derive(sqlx::FromRow, Clone, Debug)]
 pub struct RolePanel {
@@ -271,7 +271,7 @@ impl App {
                 .await
             {
                 Ok(()) => edited = true,
-                Err(Error::Discord(cordforge::Error::Api { status: 404, .. })) => {}
+                Err(Error::Discord(tidewire::Error::Api { status: 404, .. })) => {}
                 Err(e) => return Err(e),
             }
         }

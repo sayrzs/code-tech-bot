@@ -7,10 +7,6 @@ use axum::{
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Redirect, Response},
 };
-use cordforge::{
-    Value,
-    oauth::{OAuth, Token},
-};
 use guild_shared::{Error, Result, now, str_of};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -18,6 +14,10 @@ use std::{
     future::Future,
     pin::Pin,
     time::{Duration, Instant},
+};
+use tidewire::{
+    Value,
+    oauth::{OAuth, Token},
 };
 
 const SESSION_SECS: i64 = 7 * 86_400;
@@ -81,7 +81,7 @@ impl Provider for Discord {
         Ok((url.to_string(), finish))
     }
     async fn guilds(&self, access: &str) -> Result<Vec<Value>> {
-        Ok(cordforge::Http::bearer(access)?
+        Ok(tidewire::Http::bearer(access)?
             .list_my_guilds()
             .decode()
             .await?)

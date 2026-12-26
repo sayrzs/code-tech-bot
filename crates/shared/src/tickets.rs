@@ -4,8 +4,8 @@ use crate::{
     perms::{self, Guild, Member},
     str_of, text_in,
 };
-use cordforge::components::{self as ui, ComponentExt};
 use serde_json::{Value, json};
+use tidewire::components::{self as ui, ComponentExt};
 
 #[derive(sqlx::FromRow, Clone, Debug)]
 pub struct TicketType {
@@ -380,7 +380,7 @@ impl App {
                 // A lost response may still have created the channel; anything else did not.
                 let uncertain = matches!(
                     &error,
-                    Error::Discord(cordforge::Error::Disconnected | cordforge::Error::Http(_))
+                    Error::Discord(tidewire::Error::Disconnected | tidewire::Error::Http(_))
                 );
                 if uncertain {
                     if let Ok(Some(channel)) = self.reconcile_ticket(&ticket).await {
@@ -913,7 +913,7 @@ impl App {
                 self.snapshot_transcript(&ticket, &kind).await?;
             }
             match self.discord.delete_channel(channel, "Ticket deleted").await {
-                Ok(()) | Err(Error::Discord(cordforge::Error::Api { status: 404, .. })) => {}
+                Ok(()) | Err(Error::Discord(tidewire::Error::Api { status: 404, .. })) => {}
                 Err(e) => return Err(e),
             }
         }
@@ -1233,7 +1233,7 @@ impl App {
                     .await
                 {
                     Ok(()) => true,
-                    Err(Error::Discord(cordforge::Error::Api { status: 404, .. })) => false,
+                    Err(Error::Discord(tidewire::Error::Api { status: 404, .. })) => false,
                     Err(e) => return Err(e),
                 }
             }

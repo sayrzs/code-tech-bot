@@ -1,13 +1,13 @@
 use super::{In, number, text_field};
 use crate::Reply;
-use cordforge::{
-    Value,
-    components::{self as ui, ComponentExt, Select, Style},
-    json,
-};
 use guild_shared::{
     Error, Result, invalid, perms,
     tickets::{Opened, TicketType, TypeInput},
+};
+use tidewire::{
+    Value,
+    components::{self as ui, ComponentExt, Select, Style},
+    json,
 };
 
 /// Editable starting points offered by /ticket-setup.

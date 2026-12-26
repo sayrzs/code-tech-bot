@@ -1,5 +1,4 @@
 //! `guild-desk`: one launcher for the bot, the dashboard and their setup commands.
-use cordforge::{Http, cache::Cache, oauth::OAuth};
 use guild_bot::run::{Sharding, application_id, check, register};
 use guild_dashboard::{
     Web,
@@ -8,6 +7,7 @@ use guild_dashboard::{
 };
 use guild_shared::{App, connect, ensure_database, migrate, snowflake};
 use std::{net::SocketAddr, sync::Arc};
+use tidewire::{Http, cache::Cache, oauth::OAuth};
 
 const USAGE: &str =
     "usage: guild-desk <serve|bot|web|migrate|register-guild|register-global|check>";

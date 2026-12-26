@@ -8,7 +8,7 @@ edition = "2024"
 publish = false
 
 [workspace.dependencies]
-cordforge = { git = "https://github.com/sayrzs/discord-library.git", rev = "9e21e8e67012c3dd302fd5c7a34ad22e2098e567", default-features = false, features = ["redis"] }
+tidewire = { git = "https://github.com/sayrzs/discord-library.git", rev = "0a19da38b27a24c3bf512d41624de7ceb93d069e", default-features = false, features = ["redis"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "sync", "time", "net"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

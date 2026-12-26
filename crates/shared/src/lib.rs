@@ -11,11 +11,11 @@ pub mod render;
 pub mod settings;
 pub mod tickets;
 
-use cordforge::cache::Cache;
 pub use i18n::{Lang, Text};
 use serde_json::Value;
 use sqlx::PgPool;
 use std::sync::Arc;
+use tidewire::cache::Cache;
 
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -32,7 +32,7 @@ pub enum Error {
     #[error(transparent)]
     Db(#[from] sqlx::Error),
     #[error(transparent)]
-    Discord(#[from] cordforge::Error),
+    Discord(#[from] tidewire::Error),
     #[error("{0}")]
     Internal(String),
 }
@@ -46,7 +46,7 @@ impl Error {
                 "Someone else changed this first. Reload and try again.",
                 "قام شخص آخر بتعديل هذا أولا. أعد التحميل وحاول مجددا.",
             ),
-            Self::Discord(cordforge::Error::Api {
+            Self::Discord(tidewire::Error::Api {
                 code: 50013 | 50001,
                 ..
             }) => Text::new(

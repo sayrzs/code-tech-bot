@@ -1,14 +1,14 @@
 use super::{In, number, text_field};
 use crate::Reply;
-use cordforge::{
-    components::{self as ui, ComponentExt, Style},
-    json,
-};
 use guild_shared::{
     Error, Result, invalid,
     moderation::{Case, Kind, Sanction, require_moderator},
     perms::Guild,
     str_of,
+};
+use tidewire::{
+    components::{self as ui, ComponentExt, Style},
+    json,
 };
 
 pub(super) fn confirmation(i: &In<'_>, id: &str, question: &str) -> Result<Reply> {

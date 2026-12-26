@@ -1,9 +1,9 @@
 //! A login provider that stands in for Discord. Compiled only for tests and the demo server.
 use crate::auth::{Finish, Identity, Provider, Tokens};
 use async_trait::async_trait;
-use cordforge::Value;
 use guild_shared::{Error, Result, discord::fake::GUILD, now};
 use serde_json::json;
+use tidewire::Value;
 
 /// The code this provider accepts is the Discord user id to sign in as.
 pub struct TestProvider;

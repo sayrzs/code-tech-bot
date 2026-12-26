@@ -1,13 +1,13 @@
 //! The Gateway loop, background work, registration and the read-only check.
 use crate::{events, interaction, manifest};
-use cordforge::{
+use guild_shared::{App, now, protection::Windows, str_of};
+use std::{future::Future, sync::Arc, time::Duration};
+use tidewire::{
     Error, Http, Result, Value,
     bot::Context,
     gateway::{Event, Gateway},
     json,
 };
-use guild_shared::{App, now, protection::Windows, str_of};
-use std::{future::Future, sync::Arc, time::Duration};
 use tokio::{sync::mpsc, task::JoinSet, time};
 
 const GUILDS: u64 = 1;
@@ -219,7 +219,7 @@ pub async fn greet_owner(
         text.push_str("\n- ");
         text.push_str(line);
     }
-    let card = cordforge::components::message(vec![cordforge::components::text(&text)])?;
+    let card = tidewire::components::message(vec![tidewire::components::text(&text)])?;
     app.discord.dm(owner, card).await
 }
 
@@ -239,7 +239,7 @@ pub async fn register(http: &Http, guild: Option<&str>) -> Result<()> {
         Some(guild) => http.list_guild_application_commands(&app, guild),
         None => http.list_application_commands(&app),
     };
-    let registered: Vec<cordforge::Value> = request.decode().await?;
+    let registered: Vec<tidewire::Value> = request.decode().await?;
     let wrong = manifest::mismatches(&expected, &registered);
     if wrong.is_empty() {
         println!(
@@ -270,7 +270,7 @@ pub async fn check(http: &Http, guild: Option<&str>) -> Result<()> {
         bits & CONTENT != 0
     );
     if let Some(guild) = guild {
-        let commands: Vec<cordforge::Value> = http
+        let commands: Vec<tidewire::Value> = http
             .list_guild_application_commands(&app, guild)
             .decode()
             .await?;

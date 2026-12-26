@@ -24,7 +24,7 @@ use std::{
 
 type PendingLogins = HashMap<String, (Instant, Finish, String)>;
 type AccessCache = HashMap<(String, String), (Instant, Access)>;
-type GuildLists = HashMap<Vec<u8>, (Instant, Vec<cordforge::Value>)>;
+type GuildLists = HashMap<Vec<u8>, (Instant, Vec<tidewire::Value>)>;
 
 #[derive(Clone)]
 pub struct Web {

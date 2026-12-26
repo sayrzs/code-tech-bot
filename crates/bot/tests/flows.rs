@@ -1,6 +1,5 @@
 //! End to end through the interaction handlers, with PostgreSQL and an in-memory Discord.
 //! Needs DATABASE_URL pointing at a server where test databases may be created.
-use cordforge::{Http, Value, bot::Context, gateway::Event, json};
 use guild_bot::{Reply, events, handlers, manifest};
 use guild_shared::{
     App,
@@ -13,6 +12,7 @@ use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
 };
+use tidewire::{Http, Value, bot::Context, gateway::Event, json};
 
 static IDS: AtomicU64 = AtomicU64::new(1_000_000);
 

@@ -1,6 +1,6 @@
 # Guild Desk
 
-A multipurpose Discord bot and web dashboard written in Rust on [Cordforge](https://github.com/sayrzs/discord-library): tickets, moderation, protection, community tools and levels, in English and Arabic.
+A multipurpose Discord bot and web dashboard written in Rust on [Tidewire](https://github.com/sayrzs/discord-library): tickets, moderation, protection, community tools and levels, in English and Arabic.
 
 Two programs: `guild-desk` (Rust) runs the bot and the API, and `web` (Next.js, React, TypeScript) serves the site and dashboard in front of it. PostgreSQL holds all state; Redis is optional and shares rate limits and cooldowns between processes.
 
@@ -14,7 +14,6 @@ Screenshots show the demo server with sample data. More are in [docs/screenshots
 
 - Rust stable (edition 2024), Node.js 22
 - PostgreSQL 16 or newer. Redis is optional
-- Read access to the private `sayrzs/discord-library` repository. Cargo uses your Git credentials (`.cargo/config.toml`). CI needs a `CORDFORGE_TOKEN` repository secret.
 
 ## Discord application setup
 

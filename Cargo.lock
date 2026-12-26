@@ -381,36 +381,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "be95d4a884358a21a199689323c29e9256b4a1b315e22f183d155422041d3a9a"
 
 [[package]]
-name = "cordforge"
-version = "0.4.0"
-source = "git+https://github.com/sayrzs/discord-library.git?rev=9e21e8e67012c3dd302fd5c7a34ad22e2098e567#9e21e8e67012c3dd302fd5c7a34ad22e2098e567"
-dependencies = [
- "base64 0.22.1",
- "bytes",
- "cordforge-macros",
- "futures-util",
- "percent-encoding",
- "rand",
- "redis",
- "reqwest",
- "serde",
- "serde_json",
- "sha2",
- "thiserror",
- "tokio",
- "tokio-tungstenite",
-]
-
-[[package]]
-name = "cordforge-macros"
-version = "0.3.0"
-source = "git+https://github.com/sayrzs/discord-library.git?rev=9e21e8e67012c3dd302fd5c7a34ad22e2098e567#9e21e8e67012c3dd302fd5c7a34ad22e2098e567"
-dependencies = [
- "quote",
- "syn 3.0.10",
-]
-
-[[package]]
 name = "core-foundation"
 version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -910,10 +880,10 @@ dependencies = [
 name = "guild-bot"
 version = "0.1.0"
 dependencies = [
- "cordforge",
  "guild-shared",
  "serde_json",
  "sqlx",
+ "tidewire",
  "tokio",
  "tracing",
 ]
@@ -925,7 +895,6 @@ dependencies = [
  "aes-gcm",
  "async-trait",
  "axum",
- "cordforge",
  "form_urlencoded",
  "guild-bot",
  "guild-dashboard",
@@ -935,6 +904,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "sqlx",
+ "tidewire",
  "tokio",
  "tower",
  "tracing",
@@ -947,7 +917,6 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
- "cordforge",
  "rand",
  "reqwest",
  "resvg",
@@ -955,6 +924,7 @@ dependencies = [
  "serde_json",
  "sqlx",
  "thiserror",
+ "tidewire",
  "tokio",
  "tracing",
 ]
@@ -2581,6 +2551,36 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ad99c4c6d32803332c548b1af0540b357b3f5fc0be8f6c6bfe8b2e6ae784070"
 dependencies = [
  "cfg-if",
+]
+
+[[package]]
+name = "tidewire"
+version = "0.5.0"
+source = "git+https://github.com/sayrzs/discord-library.git?rev=0a19da38b27a24c3bf512d41624de7ceb93d069e#0a19da38b27a24c3bf512d41624de7ceb93d069e"
+dependencies = [
+ "base64 0.22.1",
+ "bytes",
+ "futures-util",
+ "percent-encoding",
+ "rand",
+ "redis",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+ "tidewire-macros",
+ "tokio",
+ "tokio-tungstenite",
+]
+
+[[package]]
+name = "tidewire-macros"
+version = "0.5.0"
+source = "git+https://github.com/sayrzs/discord-library.git?rev=0a19da38b27a24c3bf512d41624de7ceb93d069e#0a19da38b27a24c3bf512d41624de7ceb93d069e"
+dependencies = [
+ "quote",
+ "syn 3.0.10",
 ]
 
 [[package]]

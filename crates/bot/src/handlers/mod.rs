@@ -5,12 +5,12 @@ mod moderation;
 mod tickets;
 
 use crate::Reply;
-use cordforge::{
+use guild_shared::{App, Error, Lang, Result, denied, invalid, perms, snowflake};
+use tidewire::{
     Value,
     bot::Context,
     components::{self as ui, ComponentExt},
 };
-use guild_shared::{App, Error, Lang, Result, denied, invalid, perms, snowflake};
 
 /// One interaction with its guild, member and language resolved.
 pub(crate) struct In<'a> {
