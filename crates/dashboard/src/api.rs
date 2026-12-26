@@ -475,8 +475,8 @@ fn answers(value: &Value) -> Vec<(String, String)> {
             .map(|v| match v {
                 Value::Array(pair) if pair.len() == 2 => (text(&pair[0]), text(&pair[1])),
                 Value::Object(o) => (
-                    o.get("question").map_or_else(String::new, &text),
-                    o.get("answer").map_or_else(String::new, &text),
+                    o.get("question").map_or_else(String::new, text),
+                    o.get("answer").map_or_else(String::new, text),
                 ),
                 other => (String::new(), text(other)),
             })
