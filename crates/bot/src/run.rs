@@ -1,9 +1,10 @@
 //! The Gateway loop, background work, registration and the read-only check.
 use crate::{events, interaction, manifest};
 use cordforge::{
-    Error, Http, Result,
+    Error, Http, Result, Value,
     bot::Context,
     gateway::{Event, Gateway},
+    json,
 };
 use guild_shared::{App, now, protection::Windows, str_of};
 use std::{future::Future, sync::Arc, time::Duration};
@@ -43,6 +44,12 @@ pub struct Sharding {
     pub total: u32,
 }
 
+/// Shown under the bot's name in the member list.
+fn presence() -> Value {
+    json!({"since": null, "status": "online", "afk": false,
+           "activities": [{"name": "Custom Status", "type": 4, "state": "Open a ticket with /ticket open"}]})
+}
+
 async fn gateway(
     http: Http,
     intents: u64,
@@ -50,11 +57,16 @@ async fn gateway(
     events: mpsc::Sender<Event>,
 ) -> Result<()> {
     let Some(Sharding { ids, total }) = sharding else {
-        return Gateway::new(http, intents).run_all(events).await;
+        return Gateway::new(http, intents)
+            .presence(presence())
+            .run_all(events)
+            .await;
     };
     let mut shards = JoinSet::new();
     for (position, id) in ids.into_iter().enumerate() {
-        let shard = Gateway::new(http.clone(), intents).shard(id, total)?;
+        let shard = Gateway::new(http.clone(), intents)
+            .presence(presence())
+            .shard(id, total)?;
         let events = events.clone();
         shards.spawn(async move {
             // Separate instances do not share an Identify schedule, so stagger them.

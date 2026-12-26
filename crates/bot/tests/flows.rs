@@ -947,3 +947,100 @@ async fn every_command_is_handled(db: PgPool) {
     }
     assert!(seen > 70, "{seen}");
 }
+
+#[sqlx::test(migrations = "../shared/migrations")]
+async fn support_desk_is_private_to_the_team(db: PgPool) {
+    let w = World::new(db);
+    let kind = w.ticket_type().await;
+    let Opened::New(channel) = w
+        .app
+        .open_ticket(GUILD, MEMBER, kind, vec!["help".into()], "one")
+        .await
+        .unwrap()
+    else {
+        panic!("expected a new ticket");
+    };
+    let id = w.app.ticket_in_channel(GUILD, &channel).await.unwrap().id;
+
+    // The person who opened the ticket is not staff.
+    assert!(w.app.set_priority(GUILD, id, MEMBER, 3).await.is_err());
+    assert!(w.app.add_note(GUILD, id, MEMBER, "mine").await.is_err());
+    assert!(w.app.notes(GUILD, id, MEMBER).await.is_err());
+    assert!(
+        w.app
+            .reply_ticket(GUILD, id, MEMBER, "hello")
+            .await
+            .is_err()
+    );
+    assert!(w.app.set_priority(GUILD, id, AGENT, 4).await.is_err());
+
+    w.click(AGENT, &channel, &format!("t:priority:{id}"), &["3"])
+        .await
+        .unwrap();
+    assert_eq!(w.app.ticket(GUILD, id).await.unwrap().priority, 3);
+
+    let before = w.fake.state().messages[&channel].len();
+    w.app
+        .add_note(GUILD, id, AGENT, "refund approved")
+        .await
+        .unwrap();
+    assert_eq!(
+        w.fake.state().messages[&channel].len(),
+        before,
+        "notes are never posted"
+    );
+    w.app
+        .reply_ticket(GUILD, id, AGENT, "Looking into it")
+        .await
+        .unwrap();
+    assert_eq!(w.fake.state().messages[&channel].len(), before + 1);
+
+    assert!(w.app.save_reply(GUILD, AGENT, "hi", "Hello").await.is_err());
+    w.app.save_reply(GUILD, ADMIN, "hi", "Hello").await.unwrap();
+    w.app
+        .save_reply(GUILD, ADMIN, "hi", "Hello again")
+        .await
+        .unwrap();
+    assert_eq!(w.app.saved_replies(GUILD).await.unwrap().len(), 1);
+
+    assert!(
+        w.app
+            .block_member(GUILD, AGENT, MEMBER, "spam")
+            .await
+            .is_err()
+    );
+    w.app
+        .block_member(GUILD, ADMIN, MEMBER, "spam")
+        .await
+        .unwrap();
+    w.app
+        .close_ticket(GUILD, id, Some(AGENT), "done")
+        .await
+        .unwrap();
+    assert!(
+        w.app
+            .open_ticket(GUILD, MEMBER, kind, vec!["again".into()], "two")
+            .await
+            .is_err()
+    );
+    w.app.unblock_member(GUILD, ADMIN, MEMBER).await.unwrap();
+    assert!(
+        w.app
+            .open_ticket(GUILD, MEMBER, kind, vec!["again".into()], "three")
+            .await
+            .is_ok()
+    );
+
+    let history: Vec<String> = w
+        .app
+        .ticket_events(id)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|e| e.en)
+        .collect();
+    assert_eq!(
+        history,
+        ["opened", "priority set to urgent", "replied", "closed by"]
+    );
+}

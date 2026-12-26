@@ -1,4 +1,5 @@
 pub mod community;
+pub mod desk;
 pub mod discord;
 pub mod i18n;
 pub mod jobs;

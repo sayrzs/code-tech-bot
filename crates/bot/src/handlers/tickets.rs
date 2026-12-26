@@ -521,8 +521,27 @@ async fn transcript(i: &In<'_>, id: i64) -> Result<Reply> {
 
 pub(super) async fn command(i: &In<'_>) -> Result<Reply> {
     let action = i.ctx.subcommand().unwrap_or_default();
-    if action == "open" {
-        return choose(i).await;
+    match action {
+        "open" => return choose(i).await,
+        "block" => {
+            i.app
+                .block_member(i.guild, i.user, i.required("user")?, i.required("reason")?)
+                .await?;
+            return i.done(i.t(
+                "That member can no longer open tickets.",
+                "لن يتمكن العضو من فتح تذاكر.",
+            ));
+        }
+        "unblock" => {
+            i.app
+                .unblock_member(i.guild, i.user, i.required("user")?)
+                .await?;
+            return i.done(i.t(
+                "That member can open tickets again.",
+                "يمكن للعضو فتح تذاكر مجددا.",
+            ));
+        }
+        _ => {}
     }
     let ticket = i.app.ticket_in_channel(i.guild, i.channel()).await?;
     let id = ticket.id;
@@ -530,6 +549,27 @@ pub(super) async fn command(i: &In<'_>) -> Result<Reply> {
         "claim" => {
             i.app.claim_ticket(i.guild, id, i.user).await?;
             i.done(i.t("This ticket is yours.", "التذكرة الآن باسمك."))
+        }
+        "priority" => {
+            let level = i.required("level")?.parse().unwrap_or(-1);
+            i.app.set_priority(i.guild, id, i.user, level).await?;
+            i.done(i.t("Priority updated.", "تم تحديث الأولوية."))
+        }
+        "note" => {
+            i.app
+                .add_note(i.guild, id, i.user, i.required("text")?)
+                .await?;
+            i.done(i.t("Note saved for the team.", "حفظت الملاحظة للفريق."))
+        }
+        "reply" => {
+            let name = i.required("name")?;
+            let replies = i.app.saved_replies(i.guild).await?;
+            let reply = replies
+                .iter()
+                .find(|r| r.name == name)
+                .ok_or(Error::NotFound)?;
+            i.app.reply_ticket(i.guild, id, i.user, &reply.body).await?;
+            i.done(i.t("Reply sent.", "أرسل الرد."))
         }
         "unclaim" | "transfer" => {
             let to = if action == "transfer" {
@@ -616,6 +656,11 @@ pub(super) async fn component(i: &In<'_>, action: &str, args: &[&str]) -> Result
         _ => {
             let id = number(args.first().copied())?;
             match action {
+                "priority" => {
+                    let level = number(selected)? as i32;
+                    i.app.set_priority(i.guild, id, i.user, level).await?;
+                    i.done(i.t("Priority updated.", "تم تحديث الأولوية."))
+                }
                 "claim" => {
                     i.app.claim_ticket(i.guild, id, i.user).await?;
                     i.done(i.t("This ticket is yours.", "التذكرة الآن باسمك."))

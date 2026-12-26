@@ -8,6 +8,7 @@ pub struct QueueFilter<'a> {
     pub assignee: &'a str,
     /// Matches the ticket number, opener id or an intake answer.
     pub search: &'a str,
+    pub priority: Option<i32>,
 }
 
 #[derive(sqlx::FromRow, Debug)]
@@ -21,7 +22,7 @@ pub struct StaffStats {
 }
 
 impl App {
-    /// Newest first, limited to the ticket types the reader may see.
+    /// Open tickets first by priority, then newest, limited to the ticket types the reader may see.
     pub async fn ticket_queue(
         &self,
         guild: &str,
@@ -39,7 +40,8 @@ impl App {
              AND ($3 = '' OR status = $3) AND ($4::bigint IS NULL OR type_id = $4)
              AND ($5 = '' OR claimed_by = $5)
              AND ($6 = '' OR number::text = $6 OR opener_id = $6 OR answers::text ILIKE '%' || $6 || '%')
-             ORDER BY id DESC LIMIT 100",
+             AND ($7::int IS NULL OR priority = $7)
+             ORDER BY (status = 'open') DESC, CASE WHEN status = 'open' THEN priority END DESC, id DESC LIMIT 100",
         )
         .bind(guild)
         .bind(types)
@@ -47,6 +49,7 @@ impl App {
         .bind(filter.type_id)
         .bind(filter.assignee)
         .bind(search)
+        .bind(filter.priority)
         .fetch_all(&self.db)
         .await?)
     }

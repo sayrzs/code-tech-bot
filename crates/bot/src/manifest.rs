@@ -92,6 +92,33 @@ fn commands() -> Vec<Command> {
                 sub("reopen", "Reopen this ticket", vec![]),
                 sub("transcript", "Get the transcript", vec![]),
                 sub("delete", "Delete this ticket channel", vec![]),
+                sub(
+                    "priority",
+                    "Set how urgent this ticket is",
+                    vec![
+                        req(Str, "level", "Priority")
+                            .choice("Low", "0")
+                            .choice("Normal", "1")
+                            .choice("High", "2")
+                            .choice("Urgent", "3"),
+                    ],
+                ),
+                sub(
+                    "note",
+                    "Add a staff-only note",
+                    vec![req(Str, "text", "Note")],
+                ),
+                sub(
+                    "reply",
+                    "Send a saved reply",
+                    vec![req(Str, "name", "Saved reply name")],
+                ),
+                sub(
+                    "block",
+                    "Stop a member opening tickets",
+                    vec![member(), reason()],
+                ),
+                sub("unblock", "Let a member open tickets again", vec![member()]),
             ],
         ),
         cmd("warn", "Warn a member", MOD, vec![member(), reason()]),
@@ -462,6 +489,17 @@ const ARABIC: &[(&str, &str)] = &[
     ("Reopen this ticket", "إعادة فتح التذكرة"),
     ("Get the transcript", "الحصول على نسخة المحادثة"),
     ("Delete this ticket channel", "حذف قناة التذكرة"),
+    ("Set how urgent this ticket is", "تحديد أولوية التذكرة"),
+    ("Priority", "الأولوية"),
+    ("Add a staff-only note", "إضافة ملاحظة للطاقم فقط"),
+    ("Note", "الملاحظة"),
+    ("Send a saved reply", "إرسال رد محفوظ"),
+    ("Saved reply name", "اسم الرد المحفوظ"),
+    ("Stop a member opening tickets", "منع عضو من فتح التذاكر"),
+    (
+        "Let a member open tickets again",
+        "السماح لعضو بفتح التذاكر مجددا",
+    ),
     ("New name", "الاسم الجديد"),
     ("Member", "العضو"),
     ("Reason", "السبب"),

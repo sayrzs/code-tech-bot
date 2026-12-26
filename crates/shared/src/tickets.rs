@@ -43,6 +43,7 @@ pub struct Ticket {
     pub created_at: i64,
     pub closed_at: Option<i64>,
     pub last_activity_at: i64,
+    pub priority: i32,
 }
 
 #[derive(Debug)]
@@ -84,6 +85,27 @@ fn require_staff(kind: &TicketType, member: &Member) -> Result<()> {
             "هذا الإجراء لفريق الدعم المسؤول عن التذكرة فقط.",
         ))
     }
+}
+
+/// What a reader sees in a message: its content, or the text blocks of a component message.
+pub fn message_text(message: &Value) -> String {
+    fn walk(node: &Value, out: &mut Vec<String>) {
+        if node["type"] == 10
+            && let Some(text) = node["content"].as_str()
+        {
+            out.push(text.to_owned());
+        }
+        for child in node["components"].as_array().into_iter().flatten() {
+            walk(child, out);
+        }
+    }
+    let content = str_of(message, "content");
+    if !content.is_empty() {
+        return content.to_owned();
+    }
+    let mut out = Vec::new();
+    walk(message, &mut out);
+    out.join("\n")
 }
 
 pub struct TypeInput {
@@ -269,6 +291,7 @@ impl App {
                 "هذا النوع من التذاكر مغلق حاليا.",
             ));
         }
+        self.require_not_blocked(guild, user).await?;
         let answers: Vec<Value> = if kind.questions.is_empty() {
             answers
                 .first()
@@ -538,6 +561,9 @@ impl App {
     }
 
     async fn support_log(&self, kind: &TicketType, ticket: &Ticket, event: Text, actor: &str) {
+        if let Err(error) = self.ticket_event(ticket.id, actor, event).await {
+            tracing::warn!(guild = ticket.guild_id, %error, "ticket history not stored");
+        }
         let result: Result<()> = async {
             let lang = self.lang(&ticket.guild_id).await?;
             let logging = self.settings(&ticket.guild_id, "logging").await?;
@@ -962,7 +988,7 @@ impl App {
                 }
                 lines.push(json!({
                     "author": author["global_name"].as_str().or_else(|| author["username"].as_str()).unwrap_or("Unknown"),
-                    "at": message["timestamp"], "content": content, "files": files,
+                    "at": message["timestamp"], "content": message_text(message), "files": files,
                 }));
             }
             before = batch.last().map(|m| str_of(m, "id").to_owned());

@@ -390,7 +390,7 @@ impl App {
             .collect())
     }
 
-    async fn require_manager(&self, guild: &str, actor: &str) -> Result<()> {
+    pub(crate) async fn require_manager(&self, guild: &str, actor: &str) -> Result<()> {
         let snapshot = Guild::load(self, guild).await?;
         snapshot.require_bot(perms::MANAGE_GUILD)?;
         if snapshot.require_member(self, actor).await?.manages_guild() {
