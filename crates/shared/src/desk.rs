@@ -1,9 +1,9 @@
 //! The support desk around a ticket: priority, staff notes, replies, history and the block list.
 use crate::{
     App, Error, Result, Text, denied, invalid, now,
-    perms::Guild,
+    perms::{Guild, Member},
     text_in,
-    tickets::{Ticket, TicketType, is_staff},
+    tickets::{Ticket, TicketType, leads, require_staff},
 };
 use tidewire::components as ui;
 
@@ -46,21 +46,21 @@ pub struct Block {
 }
 
 impl App {
-    /// The ticket and its type, only if `actor` belongs to the team that handles it.
-    async fn team_ticket(&self, guild: &str, id: i64, actor: &str) -> Result<(Ticket, TicketType)> {
+    /// The ticket and its type, only if `actor` may handle it.
+    pub(crate) async fn team_ticket(
+        &self,
+        guild: &str,
+        id: i64,
+        actor: &str,
+    ) -> Result<(Ticket, TicketType, Member)> {
         let ticket = self.ticket(guild, id).await?;
         let kind = self.ticket_type(guild, ticket.type_id).await?;
         let member = Guild::load(self, guild)
             .await?
             .require_member(self, actor)
             .await?;
-        if !is_staff(&kind, &member) {
-            return Err(denied(
-                "Only this ticket's support team can do that.",
-                "هذا الإجراء لفريق الدعم المسؤول عن التذكرة فقط.",
-            ));
-        }
-        Ok((ticket, kind))
+        require_staff(&kind, &ticket, &member)?;
+        Ok((ticket, kind, member))
     }
 
     pub(crate) async fn ticket_event(&self, ticket: i64, actor: &str, event: Text) -> Result<()> {
@@ -138,18 +138,32 @@ impl App {
     /// Post a staff reply into the ticket channel.
     pub async fn reply_ticket(&self, guild: &str, id: i64, actor: &str, body: &str) -> Result<()> {
         let body = text_in(body, 1, 1800)?;
-        let (ticket, kind) = self.team_ticket(guild, id, actor).await?;
+        let (ticket, kind, member) = self.team_ticket(guild, id, actor).await?;
+        if kind.options.claim_mode != "open" && !leads(&ticket, &member) {
+            return Err(denied(
+                "Only the assignee replies in this ticket.",
+                "يرد في هذه التذكرة من استلمها فقط.",
+            ));
+        }
         let channel = ticket
             .channel_id
             .as_deref()
             .filter(|_| ticket.status == "open")
             .ok_or_else(|| denied("The ticket is not open.", "التذكرة غير مفتوحة."))?;
+        let signature = if kind.options.anonymous {
+            self.lang(guild)
+                .await?
+                .t("Support team", "فريق الدعم")
+                .to_owned()
+        } else {
+            format!("<@{actor}>")
+        };
         let card = ui::message(vec![ui::container(
-            vec![ui::text(&format!("{body}\n-# <@{actor}>"))],
+            vec![ui::text(&format!("{body}\n-# {signature}"))],
             Some(kind.accent as u32),
         )])?;
         self.discord.send(channel, card, vec![]).await?;
-        sqlx::query("UPDATE tickets SET first_response_at=coalesce(first_response_at,$2), last_activity_at=$2, warned_at=NULL WHERE id=$1")
+        sqlx::query("UPDATE tickets SET first_response_at=coalesce(first_response_at,$2), last_activity_at=$2, warned_at=NULL, waiting='member' WHERE id=$1")
             .bind(id)
             .bind(now())
             .execute(&self.db)

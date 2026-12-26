@@ -149,6 +149,7 @@ impl Site {
             cooldown_secs: 0,
             inactivity_hours: 0,
             retention_days: 30,
+            options: Default::default(),
         };
         self.app
             .save_ticket_type(GUILD, ADMIN, None, input)

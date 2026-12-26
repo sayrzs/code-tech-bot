@@ -52,6 +52,12 @@ pub async fn dispatch(app: &App, windows: &Windows, name: &str, data: &Value) ->
             let (guild, user) = (str_of(data, "guild_id"), str_of(&data["user"], "id"));
             member_log(app, guild, user, false).await?;
             app.send_welcome(guild, user, false).await?;
+            app.release_lost_claims(guild, user).await?;
+            app.close_after_leaving(guild, user).await?;
+        }
+        "GUILD_MEMBER_UPDATE" => {
+            app.release_lost_claims(str_of(data, "guild_id"), str_of(&data["user"], "id"))
+                .await?
         }
         "GUILD_AUDIT_LOG_ENTRY_CREATE" => app.audit_entry(windows, data).await?,
         "CHANNEL_DELETE" => {

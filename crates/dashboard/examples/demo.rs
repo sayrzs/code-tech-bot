@@ -87,6 +87,7 @@ async fn seed(app: &App) -> Result<(), Box<dyn std::error::Error + Send + Sync>>
             cooldown_secs: 0,
             inactivity_hours: 48,
             retention_days: 30,
+            options: Default::default(),
         };
         app.save_ticket_type(GUILD, ADMIN, None, input).await?;
     }
@@ -151,6 +152,7 @@ async fn seed(app: &App) -> Result<(), Box<dyn std::error::Error + Send + Sync>>
         0x1f5f58,
         &types,
         GENERAL,
+        true,
     )
     .await?;
     let warn = Sanction {

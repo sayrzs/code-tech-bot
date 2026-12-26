@@ -5,6 +5,7 @@ use guild_shared::{
     App,
     applications::FormInput,
     discord::fake::*,
+    flow::TypeOptions,
     protection::Windows,
     tickets::{Opened, TypeInput},
 };
@@ -127,11 +128,16 @@ impl World {
     }
 
     async fn ticket_type(&self) -> i64 {
+        self.ticket_type_with("Support", SUPPORT_ROLE, Default::default())
+            .await
+    }
+
+    async fn ticket_type_with(&self, name: &str, role: &str, options: TypeOptions) -> i64 {
         let input = TypeInput {
-            name: "Support".into(),
+            name: name.into(),
             description: "General help".into(),
             category_id: CATEGORY.into(),
-            staff_roles: vec![SUPPORT_ROLE.into()],
+            staff_roles: vec![role.into()],
             log_channel_id: Some(LOGS.into()),
             accent: 0,
             questions: vec!["What happened?".into()],
@@ -140,11 +146,32 @@ impl World {
             cooldown_secs: 0,
             inactivity_hours: 1,
             retention_days: 30,
+            options,
         };
         self.app
             .save_ticket_type(GUILD, ADMIN, None, input)
             .await
             .unwrap()
+    }
+
+    /// Open a ticket for the usual member: its id and channel.
+    async fn opened(&self, kind: i64, key: &str) -> (i64, String) {
+        let answers = vec!["help".into()];
+        let opened = self.app.open_ticket(GUILD, MEMBER, kind, answers, key);
+        let Opened::New(channel) = opened.await.unwrap() else {
+            panic!("expected a new ticket");
+        };
+        let ticket = self.app.ticket_in_channel(GUILD, &channel).await.unwrap();
+        (ticket.id, channel)
+    }
+
+    async fn can(&self, user: &str, channel: &str, permission: u64) -> bool {
+        let guild = guild_shared::perms::Guild::load(&self.app, GUILD)
+            .await
+            .unwrap();
+        let state = self.fake.state();
+        let member = guild.resolve(&state.members[&(GUILD.into(), user.into())]);
+        guild.channel_permissions(&member, &state.channels[channel]) & permission != 0
     }
 
     async fn scalar(&self, sql: &'static str) -> i64 {
@@ -183,6 +210,7 @@ async fn ticket_lifecycle(db: PgPool) {
             0,
             &[kind],
             GENERAL,
+            false,
         )
         .await
         .unwrap();
@@ -315,7 +343,19 @@ async fn ticket_lifecycle(db: PgPool) {
             .is_err()
     );
 
+    // Nobody is timed out while the team owes them an answer.
+    sqlx::query("UPDATE tickets SET last_activity_at = 0")
+        .execute(&w.app.db)
+        .await
+        .unwrap();
+    w.app.sweep().await.unwrap();
+    assert_eq!(
+        w.scalar("SELECT count(*) FROM tickets WHERE warned_at IS NOT NULL")
+            .await,
+        0
+    );
     // Inactivity warns first and closes a day later.
+    w.app.ticket_activity(GUILD, &channel, AGENT).await.unwrap();
     sqlx::query("UPDATE tickets SET last_activity_at = 0")
         .execute(&w.app.db)
         .await
@@ -1179,4 +1219,244 @@ async fn giveaway_form_entries_and_leaving(db: PgPool) {
         .await
         .unwrap();
     assert_eq!(entries().await, 0);
+}
+
+const SEE: u64 = guild_shared::perms::VIEW_CHANNEL;
+const WRITE: u64 = guild_shared::perms::SEND_MESSAGES;
+
+#[sqlx::test(migrations = "../shared/migrations")]
+async fn claims_can_be_private_and_tickets_can_move(db: PgPool) {
+    let w = World::new(db);
+    let private = TypeOptions {
+        claim_mode: "private".into(),
+        ..Default::default()
+    };
+    let support = w.ticket_type_with("Support", SUPPORT_ROLE, private).await;
+    let read = TypeOptions {
+        claim_mode: "read".into(),
+        ping: true,
+        ..Default::default()
+    };
+    let billing = w.ticket_type_with("Billing", MOD_ROLE, read).await;
+    w.fake.state().members.insert(
+        (GUILD.into(), "7".into()),
+        json!({"user":{"id":"7","username":"Second"},"roles":[SUPPORT_ROLE]}),
+    );
+    let (id, channel) = w.opened(support, "one").await;
+    assert!(w.can("7", &channel, SEE).await);
+
+    // A private claim hides the ticket from colleagues, in Discord and in the dashboard.
+    w.app.claim_ticket(GUILD, id, AGENT).await.unwrap();
+    assert!(w.can(AGENT, &channel, WRITE).await && w.can(MEMBER, &channel, WRITE).await);
+    assert!(!w.can("7", &channel, SEE).await);
+    assert!(w.app.notes(GUILD, id, "7").await.is_err());
+    assert!(w.app.transcript(GUILD, id, "7").await.is_err());
+    assert!(w.app.move_ticket(GUILD, id, "7", billing).await.is_err());
+    assert!(w.app.notes(GUILD, id, ADMIN).await.is_ok());
+
+    // If Discord refuses the change, the claim is not kept either.
+    w.fake.state().fail.insert("update_channel");
+    assert!(w.app.assign_ticket(GUILD, id, AGENT, None).await.is_err());
+    let held = w.app.ticket(GUILD, id).await.unwrap().claimed_by;
+    assert_eq!(held.as_deref(), Some(AGENT));
+
+    // Losing the role returns the ticket to the team.
+    w.fake
+        .state()
+        .members
+        .get_mut(&(GUILD.into(), AGENT.into()))
+        .unwrap()["roles"] = json!([]);
+    let event = json!({"guild_id": GUILD, "user": {"id": AGENT}, "roles": []});
+    events::dispatch(&w.app, &Windows::default(), "GUILD_MEMBER_UPDATE", &event)
+        .await
+        .unwrap();
+    assert!(!w.can(AGENT, &channel, SEE).await && w.can("7", &channel, WRITE).await);
+
+    // Moving swaps the team and the category; the old team loses the channel.
+    w.click(
+        "7",
+        &channel,
+        &format!("t:moveto:{id}"),
+        &[&billing.to_string()],
+    )
+    .await
+    .unwrap();
+    assert!(!w.can("7", &channel, SEE).await && w.can(MODERATOR, &channel, WRITE).await);
+    let ping = w.fake.state().messages[&channel][0]["allowed_mentions"].clone();
+    assert_eq!(ping["roles"], json!([MOD_ROLE]));
+
+    // Read only claims: others may look, not write, and cannot reply through the bot.
+    w.fake.state().members.insert(
+        (GUILD.into(), "8".into()),
+        json!({"user":{"id":"8","username":"Third"},"roles":[MOD_ROLE]}),
+    );
+    w.app.claim_ticket(GUILD, id, MODERATOR).await.unwrap();
+    assert!(w.can("8", &channel, SEE).await && !w.can("8", &channel, WRITE).await);
+    assert!(w.app.reply_ticket(GUILD, id, "8", "hello").await.is_err());
+    w.app
+        .reply_ticket(GUILD, id, MODERATOR, "hello")
+        .await
+        .unwrap();
+    w.app
+        .assign_ticket(GUILD, id, MODERATOR, None)
+        .await
+        .unwrap();
+    assert!(w.can("8", &channel, WRITE).await);
+}
+
+#[sqlx::test(migrations = "../shared/migrations")]
+async fn closing_is_asked_confirmed_and_rated_by_message(db: PgPool) {
+    let w = World::new(db);
+    let options = TypeOptions {
+        member_close: false,
+        save_transcript: true,
+        review_channel: Some(GENERAL.into()),
+        delete_hours: 1,
+        ..Default::default()
+    };
+    let kind = w.ticket_type_with("Support", SUPPORT_ROLE, options).await;
+    let (id, channel) = w.opened(kind, "one").await;
+    let accept = format!("t:accept:{id}");
+
+    // Without a request the member cannot close here.
+    assert!(
+        w.app
+            .close_ticket(GUILD, id, Some(MEMBER), "bye")
+            .await
+            .is_err()
+    );
+    assert!(w.click(MEMBER, &channel, &accept, &[]).await.is_err());
+    w.app
+        .request_close(GUILD, id, AGENT, "Fixed", 24)
+        .await
+        .unwrap();
+    assert!(
+        w.click(AGENT, &channel, &accept, &[]).await.is_err(),
+        "staff cannot answer for the member"
+    );
+    // A reply from the member stops the timer, one from staff does not.
+    w.app.ticket_activity(GUILD, &channel, AGENT).await.unwrap();
+    assert!(w.app.ticket(GUILD, id).await.unwrap().close_due.is_some());
+    w.app
+        .ticket_activity(GUILD, &channel, MEMBER)
+        .await
+        .unwrap();
+    assert!(w.app.ticket(GUILD, id).await.unwrap().close_due.is_none());
+
+    w.click(MEMBER, &channel, &accept, &[]).await.unwrap();
+    let ticket = w.app.ticket(GUILD, id).await.unwrap();
+    assert_eq!(
+        (ticket.status.as_str(), ticket.close_reason.as_deref()),
+        ("closed", Some("Fixed"))
+    );
+    let log = w.fake.state().messages[LOGS][0].to_string();
+    assert!(log.contains("ticket-0001.html"), "{log}");
+
+    // The closing message arrives privately; its buttons work there, only for the opener.
+    let message = w.fake.state().dms.last().unwrap().clone();
+    assert_eq!(message.0, MEMBER);
+    assert!(message.1.to_string().contains(&format!("t:rate:{id}")));
+    let private = |user: &str| {
+        let data = json!({"custom_id": format!("t:rate:{id}"), "values": []});
+        let mut context = context(&w.fake, GUILD, user, "1", 3, data);
+        context.event.data["guild_id"] = Value::Null;
+        context.event.data["member"] = Value::Null;
+        context.event.data["user"] = json!({"id": user});
+        context
+    };
+    let home = handlers::home(&w.app, &private(MEMBER)).await.unwrap();
+    assert_eq!(home.as_deref(), Some(GUILD));
+    assert!(
+        handlers::home(&w.app, &private(AGENT))
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // A poor rating reaches the review channel.
+    w.app
+        .rate_ticket(GUILD, id, MEMBER, 2, "Too slow")
+        .await
+        .unwrap();
+    let notice = w.fake.state().messages[GENERAL][0].to_string();
+    assert!(notice.contains("Too slow"));
+
+    // Notes never reach a transcript, and markup in messages stays text.
+    let file = w.app.transcript(GUILD, id, MEMBER).await.unwrap();
+    assert!(file.file("md", Default::default()).0.ends_with(".md"));
+
+    // The closed channel is removed after the chosen time; the record stays.
+    sqlx::query("UPDATE tickets SET closed_at = 1")
+        .execute(&w.app.db)
+        .await
+        .unwrap();
+    w.app.sweep().await.unwrap();
+    assert_eq!(w.app.ticket(GUILD, id).await.unwrap().status, "deleted");
+    assert!(w.app.transcript(GUILD, id, MEMBER).await.is_ok());
+}
+
+#[sqlx::test(migrations = "../shared/migrations")]
+async fn duplicates_merge_and_leavers_are_closed(db: PgPool) {
+    let w = World::new(db);
+    let options = TypeOptions {
+        close_on_leave: true,
+        ..Default::default()
+    };
+    let support = w.ticket_type_with("Support", SUPPORT_ROLE, options).await;
+    let billing = w
+        .ticket_type_with("Billing", SUPPORT_ROLE, Default::default())
+        .await;
+    let (keep, channel) = w.opened(support, "one").await;
+    let (duplicate, _) = w.opened(billing, "two").await;
+    w.app
+        .add_note(GUILD, duplicate, AGENT, "seen before")
+        .await
+        .unwrap();
+
+    // Staff open one for someone else; an ordinary member cannot.
+    let answers = || vec!["<script>".to_owned()];
+    let open = |actor, user, key| {
+        w.app
+            .open_ticket_as(GUILD, actor, user, support, answers(), None, key)
+    };
+    assert!(open(MEMBER, MODERATOR, "three").await.is_err());
+    open(AGENT, MODERATOR, "four").await.unwrap();
+    assert!(
+        w.app
+            .merge_ticket(GUILD, duplicate, AGENT, 3)
+            .await
+            .is_err(),
+        "never into another member's ticket"
+    );
+
+    w.app
+        .merge_ticket(GUILD, duplicate, AGENT, 1)
+        .await
+        .unwrap();
+    let merged = w.app.ticket(GUILD, duplicate).await.unwrap();
+    assert_eq!(
+        (merged.status.as_str(), merged.merged_into),
+        ("closed", Some(keep))
+    );
+    assert_eq!(w.app.notes(GUILD, keep, AGENT).await.unwrap().len(), 1);
+    assert!(
+        w.fake.state().messages[&channel][0]
+            .to_string()
+            .contains("help")
+    );
+    assert!(w.fake.state().dms.is_empty(), "no rating for a duplicate");
+
+    let html = w.app.transcript(GUILD, 3, AGENT).await.unwrap();
+    let html = String::from_utf8(html.file("html", Default::default()).1).unwrap();
+    assert!(html.contains("&lt;script&gt;") && !html.contains("<script"));
+
+    w.fake
+        .state()
+        .members
+        .remove(&(GUILD.into(), MEMBER.into()));
+    let event = json!({"guild_id": GUILD, "user": {"id": MEMBER}});
+    events::dispatch(&w.app, &Windows::default(), "GUILD_MEMBER_REMOVE", &event)
+        .await
+        .unwrap();
+    assert_eq!(w.app.ticket(GUILD, keep).await.unwrap().status, "closed");
 }

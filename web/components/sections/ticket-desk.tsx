@@ -6,8 +6,8 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
 import { ActionForm, useAction } from "@/components/action";
-import { Avatar, Card, Fold, Person, priorities, Status, Time } from "@/components/bits";
-import { Confirm, Text } from "@/components/fields";
+import { Avatar, Card, Fold, Person, priorities, Status, Tag, Time, Waiting } from "@/components/bits";
+import { Confirm, NumberField, Select, Text } from "@/components/fields";
 import { HaloToggleGroup } from "@/components/ui/halo-toggle-group";
 import { useT } from "@/lib/i18n";
 import type { TicketDetail } from "@/lib/types";
@@ -33,6 +33,9 @@ export function TicketDesk({ guild, data }: { guild: string; data: TicketDetail 
     [t("Opened by", "فتحها"), <Person key="o" id={data.opener} names={data.names} />],
     [t("Assignee", "المسؤول"), data.claimed_by ? <Person key="a" id={data.claimed_by} names={data.names} /> : t("Unclaimed", "غير مستلمة")],
     [t("Opened", "فتحت"), <Time key="t" at={data.at} />],
+    ...(data.closed_by ? [[t("Closed by", "أغلقها"), <Person key="c" id={data.closed_by} names={data.names} />] as [string, ReactNode]] : []),
+    ...(data.reopened ? [[t("Reopened", "أعيد فتحها"), data.reopened] as [string, ReactNode]] : []),
+    ...(data.asked && data.close_due ? [[t("Closes", "تغلق"), <Time key="d" at={data.close_due} relative />] as [string, ReactNode]] : []),
   ];
 
   return (
@@ -40,8 +43,11 @@ export function TicketDesk({ guild, data }: { guild: string; data: TicketDetail 
       <div className="mb-6 flex flex-wrap items-center gap-3">
         <Link href={`/guilds/${guild}/tickets`} aria-label={t("Back to tickets", "العودة إلى التذاكر")} className="btn btn-ghost btn-sm px-2"><ArrowLeft className="flip size-4" /></Link>
         <h1 className="display text-[1.75rem]"><span dir="auto">{data.type}</span> <span className="text-muted-foreground tabular-nums">#{data.number}</span></h1>
-        <Status value={data.status} />
-        <a href={`/api/guilds/${guild}/tickets/${data.id}/transcript`} download className="btn btn-sm ms-auto"><Download aria-hidden className="size-4" />{t("Transcript", "نسخة المحادثة")}</a>
+        {open ? <Waiting on={data.waiting} /> : <Status value={data.status} />}
+        {data.tags.map((tag) => <Tag key={tag}>{tag}</Tag>)}
+        <span className="ms-auto flex items-center gap-1.5 text-sm text-muted-foreground"><Download aria-hidden className="size-4" />{t("Transcript", "نسخة المحادثة")}
+          {["html", "txt", "md"].map((format) => <a key={format} href={`/api/guilds/${guild}/tickets/${data.id}/transcript?format=${format}`} download className="btn btn-sm px-2.5 uppercase">{format}</a>)}
+        </span>
       </div>
       <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_20rem]">
         <div className="grid gap-4">
@@ -94,6 +100,15 @@ export function TicketDesk({ guild, data }: { guild: string; data: TicketDetail 
                 <button className="btn mt-1 w-full">{t("Close ticket", "أغلق التذكرة")}</button>
               </ActionForm>
             )}
+            {open && (
+              <Fold summary={data.asked ? t("Asked the member to confirm", "طلب من العضو التأكيد") : t("Ask if it is solved", "اسأل إن حلت المشكلة")}>
+                <ActionForm path={act("ask")} hidden={hidden} clears className="grid gap-3">
+                  <Text name="reason" label={t("What was done", "ما الذي تم")} max={500} required />
+                  <NumberField name="hours" label={t("Close after silent hours, 0 waits", "الإغلاق بعد ساعات صمت، 0 ينتظر")} value={24} min={0} max={336} />
+                  <button className="btn btn-sm justify-self-start">{t("Ask the member", "اسأل العضو")}</button>
+                </ActionForm>
+              </Fold>
+            )}
             {data.status === "closed" && (
               <Fold summary={t("Delete channel", "حذف القناة")}>
                 <ActionForm path={act("delete")} hidden={hidden} className="grid gap-3"><Confirm /><button className="btn btn-bad">{t("Delete", "حذف")}</button></ActionForm>
@@ -115,10 +130,30 @@ export function TicketDesk({ guild, data }: { guild: string; data: TicketDetail 
               <Fold summary={t("Transfer to another agent", "تحويل إلى زميل")}>
                 <ActionForm path={act("transfer")} hidden={hidden} clears><Text name="user" label={t("User ID", "معرف المستخدم")} numeric required /><button className="btn btn-sm">{t("Transfer", "تحويل")}</button></ActionForm>
               </Fold>
+              {data.types.length > 0 && (
+                <Fold summary={t("Move to another type", "نقل إلى نوع آخر")}>
+                  <ActionForm path={act("move")} hidden={hidden} className="grid gap-3"><Select name="type" label={t("The new type's team takes over", "يتولاها فريق النوع الجديد")} options={data.types.map((x) => ({ value: String(x.id), label: x.name }))} value={String(data.types[0]!.id)} /><button className="btn btn-sm justify-self-start">{t("Move", "نقل")}</button></ActionForm>
+                </Fold>
+              )}
+              {data.past.some((x) => x.status === "open") && (
+                <Fold summary={t("Merge a duplicate", "دمج تذكرة مكررة")}>
+                  <ActionForm path={act("merge")} hidden={hidden} className="grid gap-3"><Select name="into" label={t("Close this one and continue in", "أغلق هذه وتابع في")} options={data.past.filter((x) => x.status === "open").map((x) => ({ value: String(x.number), label: `#${x.number}` }))} /><button className="btn btn-sm justify-self-start">{t("Merge", "دمج")}</button></ActionForm>
+                </Fold>
+              )}
+              <Fold summary={t("Tags", "الوسوم")}>
+                <ActionForm path={act("tags")} hidden={hidden}><Text name="tags" label={t("Separated by commas", "تفصلها فواصل")} value={data.tags.join(", ")} max={200} /><button className="btn btn-sm">{t("Save tags", "احفظ الوسوم")}</button></ActionForm>
+              </Fold>
               <Fold summary={t("Rename channel", "إعادة تسمية القناة")}>
                 <ActionForm path={act("rename")} hidden={hidden} clears><Text name="name" label={t("Channel name", "اسم القناة")} max={90} required /><button className="btn btn-sm">{t("Rename", "إعادة تسمية")}</button></ActionForm>
               </Fold>
             </section>
+          )}
+          {data.past.length > 0 && (
+            <Card title={t("Earlier tickets", "تذاكر سابقة")}>
+              <ul className="-my-1 grid gap-1 text-sm">
+                {data.past.map((x) => <li key={x.id}><Link href={`/guilds/${guild}/tickets/${x.id}`} className="flex items-center gap-3 rounded-lg px-2 py-1.5 transition-colors hover:bg-foreground/[0.05]"><span className="text-muted-foreground tabular-nums">#{x.number}</span><Status value={x.status} />{x.rating !== null && <span className="text-xs text-muted-foreground">{x.rating} / 5</span>}<span className="ms-auto"><Time at={x.at} relative /></span></Link></li>)}
+              </ul>
+            </Card>
           )}
           <Card title={t("Timeline", "السجل الزمني")}>
             <ol className="relative grid gap-4 before:absolute before:inset-y-2 before:start-[3px] before:w-px before:bg-border">

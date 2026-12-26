@@ -34,6 +34,14 @@ export function Status({ value }: { value: string }) {
   return <StatusTag state={value} states={shown} />;
 }
 
+/** Whose turn it is in an open ticket. */
+export function Waiting({ on }: { on: "staff" | "member" }) {
+  const t = useT();
+  return <StatusTag state={on} states={{ staff: { label: t("Needs reply", "بانتظار الرد"), tone: "amber", kind: "idle" }, member: { label: t("Answered", "تم الرد"), tone: "green", kind: "idle" } }} />;
+}
+
+export const Tag = ({ children }: { children: ReactNode }) => <span dir="auto" className="shrink-0 rounded-md bg-foreground/8 px-1.5 py-0.5 text-xs text-muted-foreground">{children}</span>;
+
 export const priorities = (t: T) => [t("Low", "منخفضة"), t("Normal", "عادية"), t("High", "عالية"), t("Urgent", "عاجلة")];
 
 export function Priority({ value }: { value: number }) {

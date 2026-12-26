@@ -7,12 +7,13 @@ use axum::{
     response::{IntoResponse, Redirect, Response},
 };
 use guild_shared::{
-    Error, Lang, iso8601, now,
+    Error, Lang, now,
     perms::display_name,
     queue::QueueFilter,
     settings::{Kind, module},
     str_of,
     tickets::message_text,
+    transcripts::readable,
 };
 use std::collections::HashMap;
 use tidewire::{Value, json};
@@ -52,10 +53,6 @@ impl Page {
             guild,
             lang,
         })
-    }
-
-    fn t(&self, en: &'static str, ar: &'static str) -> &'static str {
-        self.lang.t(en, ar)
     }
 
     /// Channels in the order Discord shows them, with their category, and assignable roles.
@@ -461,9 +458,14 @@ async fn tickets(p: &Page, query: &Search) -> Result<Value, Reject> {
         assignee: get("assignee"),
         search: get("q"),
         priority: get("priority").parse().ok(),
+        waiting: get("waiting"),
+        reader: &p.session.user_id,
+        manages: p.access.manage,
     };
+    let days = period(query);
     let list = app.ticket_queue(&p.guild, &types, &filter).await?;
-    let stats = app.staff_stats(&p.guild, &types).await?;
+    let stats = app.staff_stats(&p.guild, &types, days).await?;
+    let team = app.team_stats(&p.guild, &types, days).await?;
     let (replies, blocks) = if p.access.manage {
         (
             app.saved_replies(&p.guild).await?,
@@ -490,54 +492,16 @@ async fn tickets(p: &Page, query: &Search) -> Result<Value, Reject> {
         .collect();
     let list: Vec<Value> = list.iter().map(|t| json!({
         "id": t.id, "number": t.number, "type": t.type_id, "opener": t.opener_id, "status": t.status,
-        "priority": t.priority, "claimed_by": t.claimed_by, "at": t.created_at,
+        "priority": t.priority, "claimed_by": t.claimed_by, "at": t.created_at, "waiting": t.waiting, "tags": t.tags,
     })).collect();
     let stats: Vec<Value> = stats.iter().map(|s| json!({
         "user": s.user_id, "claimed": s.claimed, "closed": s.closed, "rating": s.rating, "ratings": s.ratings, "response": s.first_response_secs,
     })).collect();
     Ok(json!({
-        "list": list, "types": types, "stats": stats, "names": names, "manage": p.access.manage,
+        "list": list, "types": types, "stats": stats, "team": team, "days": days, "names": names, "manage": p.access.manage,
         "replies": replies.iter().map(|r| json!({"id": r.id, "name": r.name, "body": r.body})).collect::<Vec<_>>(),
         "blocks": blocks.iter().map(|b| json!({"user": b.user_id, "reason": b.reason, "at": b.at})).collect::<Vec<_>>(),
     }))
-}
-
-/// `<t:1700000000:R>` as a plain UTC time.
-fn plain_times(text: &str) -> String {
-    let mut out = String::new();
-    let mut rest = text;
-    while let Some(start) = rest.find("<t:") {
-        let (before, tag) = rest.split_at(start);
-        out.push_str(before);
-        let Some(end) = tag.find('>') else {
-            rest = tag;
-            break;
-        };
-        match tag[3..end].split(':').next().map(str::parse) {
-            Some(Ok(at)) => out.push_str(&iso8601(at)[..16].replace('T', " ")),
-            _ => out.push_str(&tag[..=end]),
-        }
-        rest = &tag[end + 1..];
-    }
-    out + rest
-}
-
-#[test]
-fn discord_times_become_text() {
-    assert_eq!(plain_times("a <t:0:R> b"), "a 1970-01-01 00:00 b");
-    assert_eq!(plain_times("<t:x> <t:5"), "<t:x> <t:5");
-}
-
-fn readable(text: &str, people: &HashMap<String, String>) -> String {
-    let mut out: Vec<&str> = Vec::new();
-    for line in text.lines() {
-        out.push(line.trim_start_matches("-# ").trim_start_matches("## "));
-    }
-    people
-        .iter()
-        .fold(out.join("\n").replace("**", ""), |text, (id, name)| {
-            text.replace(&format!("<@{id}>"), name)
-        })
 }
 
 async fn readable_ticket(p: &Page, id: i64) -> Result<guild_shared::tickets::Ticket, Reject> {
@@ -566,14 +530,37 @@ pub async fn ticket(
     let notes = app.notes(&p.guild, id, &p.session.user_id).await?;
     let events = app.ticket_events(id).await?;
     let replies = app.saved_replies(&p.guild).await?;
+    let visible = visible_types(&p).await?;
+    let past: Vec<(i64, i64, String, i64, Option<i32>)> = sqlx::query_as(
+        "SELECT id, number, status, created_at, rating FROM tickets WHERE guild_id=$1 AND opener_id=$2
+         AND type_id = ANY($3) AND id <> $4 AND status <> 'failed' ORDER BY id DESC LIMIT 8",
+    )
+    .bind(&p.guild)
+    .bind(&t.opener_id)
+    .bind(&visible)
+    .bind(id)
+    .fetch_all(&app.db)
+    .await
+    .map_err(Error::from)?;
+    let types: Vec<Value> = app
+        .ticket_types(&p.guild)
+        .await?
+        .iter()
+        .filter(|k| k.enabled && k.id != t.type_id)
+        .map(|k| json!({"id": k.id, "name": k.name}))
+        .collect();
     let names = p
         .names(
-            [t.opener_id.as_str(), t.claimed_by.as_deref().unwrap_or("")]
-                .into_iter()
-                .chain(participants.iter().map(String::as_str))
-                .chain(notes.iter().map(|n| n.author_id.as_str()))
-                .chain(events.iter().map(|e| e.actor_id.as_str()))
-                .collect(),
+            [
+                t.opener_id.as_str(),
+                t.claimed_by.as_deref().unwrap_or(""),
+                t.closed_by.as_deref().unwrap_or(""),
+            ]
+            .into_iter()
+            .chain(participants.iter().map(String::as_str))
+            .chain(notes.iter().map(|n| n.author_id.as_str()))
+            .chain(events.iter().map(|e| e.actor_id.as_str()))
+            .collect(),
         )
         .await;
     let messages: Option<Vec<Value>> = match t.channel_id.as_deref().filter(|_| t.status == "open")
@@ -583,7 +570,7 @@ pub async fn ticket(
             Some(list.iter().take(50).rev().map(|m| json!({
                 "id": m["id"], "bot": m["author"]["bot"] == true, "at": m["timestamp"],
                 "author": m["author"]["global_name"].as_str().unwrap_or_else(|| str_of(&m["author"], "username")),
-                "text": readable(&plain_times(&message_text(m)), &names),
+                "text": readable(&message_text(m), &names),
                 "files": m["attachments"].as_array().map_or(0, Vec::len),
             })).collect())
         }
@@ -592,7 +579,10 @@ pub async fn ticket(
     Ok(Json(json!({
         "id": t.id, "number": t.number, "status": t.status, "priority": t.priority, "type": kind.name, "at": t.created_at,
         "opener": t.opener_id, "claimed_by": t.claimed_by, "answers": answers(&t.answers), "close_reason": t.close_reason,
-        "rating": t.rating, "rating_comment": t.rating_comment, "participants": participants, "messages": messages, "names": names,
+        "rating": t.rating, "rating_comment": t.rating_comment, "waiting": t.waiting, "tags": t.tags, "closed_by": t.closed_by,
+        "asked": t.request_reason.is_some(), "close_due": t.close_due, "reopened": t.reopened, "types": types,
+        "past": past.iter().map(|(id, number, status, at, rating)| json!({"id": id, "number": number, "status": status, "at": at, "rating": rating})).collect::<Vec<_>>(),
+        "participants": participants, "messages": messages, "names": names,
         "notes": notes.iter().map(|n| json!({"author": n.author_id, "body": n.body, "at": n.at})).collect::<Vec<_>>(),
         "events": events.iter().map(|e| json!({"actor": e.actor_id, "text": if p.lang == Lang::Ar { &e.ar } else { &e.en }, "at": e.at})).collect::<Vec<_>>(),
         "replies": replies.iter().map(|r| json!({"id": r.id, "name": r.name, "body": r.body})).collect::<Vec<_>>(),
@@ -621,45 +611,101 @@ fn answers(value: &Value) -> Vec<(String, String)> {
 pub async fn transcript(
     State(web): State<Web>,
     Path((guild, id)): Path<(String, i64)>,
+    Query(query): Query<Search>,
     headers: HeaderMap,
 ) -> Result<Response, Reject> {
     let p = Page::open(web, &headers, guild, Need::Support).await?;
     readable_ticket(&p, id).await?;
-    let (ticket, messages, complete) = p
+    let format = query.get("format").map_or("html", String::as_str);
+    let (name, data) = p
         .web
         .app
         .transcript(&p.guild, id, &p.session.user_id)
+        .await?
+        .file(format, p.lang);
+    Ok(download(name, data))
+}
+
+/// Always an attachment and never sniffed: member text must not run as a page on this site.
+fn download(name: String, data: impl Into<axum::body::Body>) -> Response {
+    let mut response = Response::new(data.into());
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        header::HeaderValue::from_static("application/octet-stream"),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        header::HeaderValue::from_static("nosniff"),
+    );
+    if let Ok(value) = header::HeaderValue::from_str(&format!("attachment; filename=\"{name}\"")) {
+        headers.insert(header::CONTENT_DISPOSITION, value);
+    }
+    response
+}
+
+fn period(query: &Search) -> i64 {
+    match query.get("days").map(String::as_str) {
+        Some("7") => 7,
+        Some("90") => 90,
+        _ => 30,
+    }
+}
+
+/// Ticket facts as a spreadsheet, for server managers. Answers and messages stay out of it.
+pub async fn export(
+    State(web): State<Web>,
+    Path(guild): Path<String>,
+    Query(query): Query<Search>,
+    headers: HeaderMap,
+) -> Result<Response, Reject> {
+    let p = Page::open(web, &headers, guild, Need::Manage).await?;
+    let types = visible_types(&p).await?;
+    let app = &p.web.app;
+    let rows = app.export_tickets(&p.guild, &types, period(&query)).await?;
+    app.audit(&p.guild, &p.session.user_id, "ticket.export", "")
         .await?;
-    let mut out = format!("Ticket #{}\n", ticket.number);
-    if !complete {
-        out.push_str(p.t(
-            "Incomplete: older messages could not be read.\n",
-            "غير مكتملة: تعذرت قراءة الرسائل الأقدم.\n",
-        ));
+    let time = |at: Option<i64>| at.map_or(String::new(), guild_shared::iso8601);
+    let mut out = String::from(
+        "number,type,status,priority,opener,assignee,closed by,opened,first reply,closed,rating,reopened,tags\n",
+    );
+    for r in rows {
+        let line = [
+            r.number.to_string(),
+            r.kind,
+            r.status,
+            r.priority.to_string(),
+            r.opener_id,
+            r.claimed_by.unwrap_or_default(),
+            r.closed_by.unwrap_or_default(),
+            time(Some(r.created_at)),
+            time(r.first_response_at),
+            time(r.closed_at),
+            r.rating.map_or(String::new(), |n| n.to_string()),
+            r.reopened.to_string(),
+            r.tags.join(" "),
+        ]
+        .map(|cell| csv(&cell));
+        out.push_str(&line.join(","));
+        out.push('\n');
     }
-    for m in messages.as_array().into_iter().flatten() {
-        let author = str_of(m, "author");
-        let at = str_of(m, "at");
-        out.push_str(&format!(
-            "\n[{at}] {author}\n{}\n",
-            plain_times(str_of(m, "content"))
-        ));
-        for file in m["files"].as_array().into_iter().flatten() {
-            let link = file.as_str().unwrap_or_default();
-            out.push_str(&format!("  {link}\n"));
-        }
-    }
-    Ok((
-        [
-            (header::CONTENT_TYPE, "text/plain; charset=utf-8".to_owned()),
-            (
-                header::CONTENT_DISPOSITION,
-                format!("attachment; filename=\"ticket-{}.txt\"", ticket.number),
-            ),
-        ],
-        out,
-    )
-        .into_response())
+    Ok(download("tickets.csv".into(), out))
+}
+
+/// Quoted, and with a leading apostrophe where a spreadsheet would read a formula.
+fn csv(cell: &str) -> String {
+    let guard = if cell.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+        "'"
+    } else {
+        ""
+    };
+    format!("\"{guard}{}\"", cell.replace('"', "\"\""))
+}
+
+#[test]
+fn spreadsheet_cells_are_inert() {
+    assert_eq!(csv("=1+1"), "\"'=1+1\"");
+    assert_eq!(csv("a\"b"), "\"a\"\"b\"");
 }
 
 async fn panels(p: &Page) -> Result<Value, Reject> {
@@ -667,24 +713,24 @@ async fn panels(p: &Page) -> Result<Value, Reject> {
     let types: Vec<Value> = app.ticket_types(&p.guild).await?.iter().map(|t| json!({
         "id": t.id, "revision": t.revision, "name": t.name, "description": t.description, "category": t.category_id,
         "staff_roles": t.staff_roles, "log_channel": t.log_channel_id, "accent": t.accent, "questions": t.questions,
-        "enabled": t.enabled, "max_open": t.max_open, "cooldown": t.cooldown_secs / 60, "inactivity": t.inactivity_hours, "retention": t.retention_days,
+        "options": t.options, "enabled": t.enabled, "max_open": t.max_open, "cooldown": t.cooldown_secs / 60, "inactivity": t.inactivity_hours, "retention": t.retention_days,
     })).collect();
     let panels: Vec<PanelRow> =
-        sqlx::query_as("SELECT id, title, body, accent, type_ids, channel_id, revision FROM panels WHERE guild_id=$1 ORDER BY id")
+        sqlx::query_as("SELECT id, title, body, accent, type_ids, channel_id, revision, buttons FROM panels WHERE guild_id=$1 ORDER BY id")
             .bind(&p.guild)
             .fetch_all(&app.db)
             .await
             .map_err(Error::from)?;
-    let panels: Vec<Value> = panels.into_iter().map(|(id, title, body, accent, types, channel, revision)| {
-        json!({"id": id, "title": title, "body": body, "accent": accent, "types": types, "channel": channel, "revision": revision})
+    let panels: Vec<Value> = panels.into_iter().map(|(id, title, body, accent, types, channel, revision, buttons)| {
+        json!({"id": id, "title": title, "body": body, "accent": accent, "types": types, "channel": channel, "revision": revision, "buttons": buttons})
     }).collect();
     Ok(
         json!({"form": p.form("tickets").await?, "types": types, "panels": panels, "picks": p.picks().await?}),
     )
 }
 
-/// id, title, body, accent, type ids, channel, revision
-type PanelRow = (i64, String, String, i32, Vec<i64>, String, i32);
+/// id, title, body, accent, type ids, channel, revision, buttons
+type PanelRow = (i64, String, String, i32, Vec<i64>, String, i32, bool);
 
 async fn cases(p: &Page, query: &Search) -> Result<Value, Reject> {
     let get = |key: &str| query.get(key).map(String::as_str).filter(|v| !v.is_empty());

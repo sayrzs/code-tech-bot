@@ -1,4 +1,4 @@
-//! The 38 slash commands: names, typed options, default permissions and Arabic descriptions.
+//! The 38 slash commands and one message action: names, typed options, default permissions and Arabic descriptions.
 use guild_shared::perms;
 use tidewire::{
     Result, Value,
@@ -73,7 +73,11 @@ fn commands() -> Vec<Command> {
             "Open and manage support tickets",
             0,
             vec![
-                sub("open", "Open a ticket", vec![]),
+                sub(
+                    "open",
+                    "Open a ticket",
+                    vec![arg(User, "for", "Staff only: the member to open it for")],
+                ),
                 sub("claim", "Claim this ticket", vec![]),
                 sub("unclaim", "Release your claim", vec![]),
                 sub(
@@ -89,6 +93,29 @@ fn commands() -> Vec<Command> {
                     vec![req(Str, "name", "New name")],
                 ),
                 sub("close", "Close this ticket", vec![reason()]),
+                sub(
+                    "ask-close",
+                    "Ask the member if this ticket is solved",
+                    vec![
+                        reason(),
+                        arg(
+                            Integer,
+                            "hours",
+                            "Close by itself after this many hours of silence",
+                        ),
+                    ],
+                ),
+                sub("move", "Move this ticket to another type", vec![]),
+                sub(
+                    "merge",
+                    "Merge this ticket into another by the same member",
+                    vec![req(Integer, "into", "Number of the ticket to keep")],
+                ),
+                sub(
+                    "tags",
+                    "Set the tags of this ticket",
+                    vec![req(Str, "tags", "Tags, separated by commas")],
+                ),
                 sub("reopen", "Reopen this ticket", vec![]),
                 sub("transcript", "Get the transcript", vec![]),
                 sub("delete", "Delete this ticket channel", vec![]),
@@ -121,6 +148,7 @@ fn commands() -> Vec<Command> {
                 sub("unblock", "Let a member open tickets again", vec![member()]),
             ],
         ),
+        Command::message("Open a ticket"),
         cmd("apply", "Fill in an application form", 0, vec![]),
         cmd("warn", "Warn a member", MOD, vec![member(), reason()]),
         cmd("warnings", "Show warning history", MOD, vec![member()]),
@@ -534,6 +562,29 @@ const ARABIC: &[(&str, &str)] = &[
         "Seconds between messages (0 turns it off)",
         "الثواني بين الرسائل (0 للإيقاف)",
     ),
+    (
+        "Staff only: the member to open it for",
+        "للطاقم فقط: العضو الذي تفتح له",
+    ),
+    (
+        "Ask the member if this ticket is solved",
+        "سؤال العضو إن حلت التذكرة",
+    ),
+    (
+        "Close by itself after this many hours of silence",
+        "الإغلاق تلقائيا بعد هذا العدد من ساعات الصمت",
+    ),
+    (
+        "Move this ticket to another type",
+        "نقل التذكرة إلى نوع آخر",
+    ),
+    (
+        "Merge this ticket into another by the same member",
+        "دمج التذكرة في أخرى للعضو نفسه",
+    ),
+    ("Number of the ticket to keep", "رقم التذكرة التي ستبقى"),
+    ("Set the tags of this ticket", "تحديد وسوم التذكرة"),
+    ("Tags, separated by commas", "الوسوم مفصولة بفواصل"),
     ("Look up a moderation case", "البحث عن قضية إشراف"),
     ("Privately report a member", "الإبلاغ عن عضو بسرية"),
     ("Appeal an action taken against you", "استئناف إجراء بحقك"),
@@ -710,13 +761,13 @@ mod tests {
     }
 
     #[test]
-    fn thirty_seven_valid_localized_commands() {
+    fn every_command_is_valid_and_localized() {
         let all = manifest().unwrap();
-        assert_eq!(all.len(), 38);
+        assert_eq!(all.len(), 39);
         let names: std::collections::HashSet<_> =
             all.iter().map(|c| c["name"].as_str().unwrap()).collect();
-        assert_eq!(names.len(), 38);
-        for command in &all {
+        assert_eq!(names.len(), 39);
+        for command in all.iter().filter(|c| c["type"] == 1) {
             let mut nodes = vec![];
             descriptions(command, &mut nodes);
             for node in nodes {

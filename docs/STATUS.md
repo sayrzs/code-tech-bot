@@ -8,6 +8,7 @@ What has been checked for each module, and what has not. Nothing here has run ag
 | Tickets | `ticket_lifecycle`, `lost_responses_and_missing_permissions`, transcript and escaping checks in `web.rs` | Real channel permissions, file delivery |
 | Ticket desk (priority, notes, replies, saved replies, block list, timeline) | `support_desk_is_private_to_the_team`, `site_health_and_ticket_desk` | Replies and priority menu against real Discord |
 | Landing and status pages | `site_health_and_ticket_desk`, browser checks | Presence shown by real Discord |
+| Ticket workflow: claim privacy, moving, merging, close requests, ratings by message, role loss, leavers | `claims_can_be_private_and_tickets_can_move`, `closing_is_asked_confirmed_and_rated_by_message`, `duplicates_merge_and_leavers_are_closed`, `support_hours_cross_midnight_and_days`, browser checks | Everything in real Discord, image copies |
 | Applications and question types | `applications_from_form_to_role`, `lines_become_checked_questions`, `every_kind_fits_a_modal`, browser checks | File uploads and long forms in real Discord |
 | Moderation | `moderation_rules`, `purge_and_lockdown`, case and appeal flow in `web.rs` | |
 | Protection | `replayed_events_have_one_effect`, rate window tests, simulation in the browser | Live raid or nuke, AutoMod rule creation |

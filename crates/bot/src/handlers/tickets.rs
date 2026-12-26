@@ -1,8 +1,8 @@
 use super::{In, number, text_field};
 use crate::Reply;
 use guild_shared::{
-    Error, Result, invalid, perms,
-    tickets::{Opened, TicketType, TypeInput},
+    Error, Result, invalid, perms, snowflake,
+    tickets::{Opened, Ticket, TicketType, TypeInput},
 };
 use tidewire::{
     Value,
@@ -148,6 +148,7 @@ fn input_from(t: &TicketType) -> TypeInput {
         cooldown_secs: t.cooldown_secs,
         inactivity_hours: t.inactivity_hours,
         retention_days: t.retention_days,
+        options: t.options.clone(),
     }
 }
 
@@ -218,6 +219,7 @@ pub(super) async fn setup_component(i: &In<'_>, action: &str, args: &[&str]) -> 
                     cooldown_secs: 60,
                     inactivity_hours: 0,
                     retention_days: 30,
+                    options: Default::default(),
                 }
             } else {
                 input_from(&i.app.ticket_type(i.guild, id).await?)
@@ -405,6 +407,7 @@ pub(super) async fn setup_component(i: &In<'_>, action: &str, args: &[&str]) -> 
                     accent,
                     &types,
                     &channel,
+                    false,
                 )
                 .await?;
             i.done(&format!(
@@ -416,7 +419,8 @@ pub(super) async fn setup_component(i: &In<'_>, action: &str, args: &[&str]) -> 
     }
 }
 
-fn intake(i: &In<'_>, kind: &TicketType) -> Result<Reply> {
+/// `rest` continues the custom ID: the member it is for, then the channel and message it is about.
+fn intake(i: &In<'_>, kind: &TicketType, rest: &str) -> Result<Reply> {
     let fields = if kind.questions.is_empty() {
         vec![text_field(
             "q0",
@@ -429,10 +433,24 @@ fn intake(i: &In<'_>, kind: &TicketType) -> Result<Reply> {
     } else {
         super::applications::fields(&kind.questions)?
     };
-    i.modal(&format!("t:intake:{}", kind.id), &kind.name, fields)
+    i.modal(&format!("t:intake:{}{rest}", kind.id), &kind.name, fields)
 }
 
-async fn choose(i: &In<'_>) -> Result<Reply> {
+/// "Open a ticket" in a message's menu.
+pub(super) async fn about_message(i: &In<'_>) -> Result<Reply> {
+    let message = i.ctx.event.data["data"]["target_id"]
+        .as_str()
+        .ok_or(Error::NotFound)?;
+    let rest = format!(
+        ":{}:{}:{}",
+        i.user,
+        snowflake(i.channel())?,
+        snowflake(message)?
+    );
+    choose(i, &rest).await
+}
+
+async fn choose(i: &In<'_>, rest: &str) -> Result<Reply> {
     let types = i.app.ticket_types(i.guild).await?;
     let options: Vec<Value> = types
         .iter()
@@ -448,7 +466,7 @@ async fn choose(i: &In<'_>) -> Result<Reply> {
     i.card(vec![
         ui::text(&format!("## {}", i.t("Open a ticket", "فتح تذكرة"))),
         ui::row(vec![
-            ui::string_select("t:choose", options)
+            ui::string_select(&format!("t:choose{rest}"), options)
                 .placeholder(i.t("Choose a topic", "اختر موضوعا")),
         ]),
     ])
@@ -474,51 +492,50 @@ async fn confirm_delete(i: &In<'_>, ticket: i64) -> Result<Reply> {
 }
 
 async fn transcript(i: &In<'_>, id: i64) -> Result<Reply> {
-    let (ticket, messages, complete) = i.app.transcript(i.guild, id, i.user).await?;
-    let mut text = format!("Ticket {:04}\n", ticket.number);
-    if !complete {
-        text.push_str(i.t(
-            "Some message content is unavailable to the bot. This is a partial record.\n",
-            "بعض محتوى الرسائل غير متاح للبوت. هذا سجل جزئي.\n",
-        ));
-    }
-    for pair in ticket.answers.as_array().into_iter().flatten() {
-        text.push_str(&format!(
-            "{}: {}\n",
-            pair[0].as_str().unwrap_or_default(),
-            pair[1].as_str().unwrap_or_default()
-        ));
-    }
-    text.push('\n');
-    for line in messages.as_array().into_iter().flatten() {
-        let files = line["files"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .collect::<Vec<_>>()
-            .join(", ");
-        text.push_str(&format!(
-            "[{}] {}: {}{}\n",
-            line["at"].as_str().unwrap_or_default(),
-            line["author"].as_str().unwrap_or_default(),
-            line["content"].as_str().unwrap_or_default(),
-            if files.is_empty() {
-                String::new()
-            } else {
-                format!(" [files: {files}]")
-            },
-        ));
-    }
-    let name = format!("ticket-{:04}.txt", ticket.number);
+    let (name, data) = i
+        .app
+        .transcript(i.guild, id, i.user)
+        .await?
+        .file("html", i.lang);
     let card = ui::message(vec![ui::file(&name)])?;
-    Ok(Reply::PrivateFile(card, (name, text.into_bytes())))
+    Ok(Reply::PrivateFile(card, (name, data)))
+}
+
+/// Pick the type an open ticket moves to.
+async fn choose_move(i: &In<'_>, ticket: &Ticket) -> Result<Reply> {
+    let options: Vec<Value> = i
+        .app
+        .ticket_types(i.guild)
+        .await?
+        .iter()
+        .filter(|t| t.enabled && t.id != ticket.type_id)
+        .map(|t| ui::option(&t.name, &t.id.to_string()))
+        .collect();
+    if options.is_empty() {
+        return i.done(i.t(
+            "There is no other ticket type to move to.",
+            "لا يوجد نوع آخر للنقل إليه.",
+        ));
+    }
+    i.card(vec![
+        ui::text(&format!("## {}", i.t("Move this ticket", "نقل التذكرة"))),
+        ui::row(vec![
+            ui::string_select(&format!("t:moveto:{}", ticket.id), options)
+                .placeholder(i.t("Choose a type", "اختر نوعا")),
+        ]),
+    ])
 }
 
 pub(super) async fn command(i: &In<'_>) -> Result<Reply> {
     let action = i.ctx.subcommand().unwrap_or_default();
     match action {
-        "open" => return choose(i).await,
+        "open" => {
+            let rest = match i.text_option("for") {
+                Some(user) => format!(":{}", snowflake(user)?),
+                None => String::new(),
+            };
+            return choose(i, &rest).await;
+        }
         "block" => {
             i.app
                 .block_member(i.guild, i.user, i.required("user")?, i.required("reason")?)
@@ -594,6 +611,26 @@ pub(super) async fn command(i: &In<'_>) -> Result<Reply> {
                 .await?;
             i.done(i.t("Ticket closed.", "أغلقت التذكرة."))
         }
+        "ask-close" => {
+            let hours = i.int("hours").unwrap_or(0);
+            i.app
+                .request_close(i.guild, id, i.user, i.required("reason")?, hours)
+                .await?;
+            i.done(i.t("The member was asked.", "سئل العضو."))
+        }
+        "move" => choose_move(i, &ticket).await,
+        "merge" => {
+            i.app
+                .merge_ticket(i.guild, id, i.user, i.required_int("into")?)
+                .await?;
+            i.done(i.t("Tickets merged.", "دمجت التذكرتان."))
+        }
+        "tags" => {
+            i.app
+                .set_tags(i.guild, id, i.user, i.required("tags")?)
+                .await?;
+            i.done(i.t("Tags updated.", "تم تحديث الوسوم."))
+        }
         "reopen" => {
             i.app.reopen_ticket(i.guild, id, i.user).await?;
             i.done(i.t("Ticket reopened.", "أعيد فتح التذكرة."))
@@ -607,10 +644,18 @@ pub(super) async fn command(i: &In<'_>) -> Result<Reply> {
 pub(super) async fn component(i: &In<'_>, action: &str, args: &[&str]) -> Result<Reply> {
     let selected = i.ctx.selected_values().first().and_then(Value::as_str);
     match action {
-        "choose" => intake(i, &i.app.ticket_type(i.guild, number(selected)?).await?),
+        "choose" => {
+            let rest: String = args.iter().map(|part| format!(":{part}")).collect();
+            intake(
+                i,
+                &i.app.ticket_type(i.guild, number(selected)?).await?,
+                &rest,
+            )
+        }
         "panel" => {
             let panel = number(args.first().copied())?;
-            let kind = number(selected)?;
+            // A menu sends its value; a button carries the type in its ID.
+            let kind = number(selected.or(args.get(1).copied()))?;
             let types: Option<Vec<i64>> =
                 sqlx::query_scalar("SELECT type_ids FROM panels WHERE guild_id=$1 AND id=$2")
                     .bind(i.guild)
@@ -623,7 +668,7 @@ pub(super) async fn component(i: &In<'_>, action: &str, args: &[&str]) -> Result
                     "هذا الخيار لم يعد متاحا.",
                 ));
             }
-            intake(i, &i.app.ticket_type(i.guild, kind).await?)
+            intake(i, &i.app.ticket_type(i.guild, kind).await?, "")
         }
         "intake" => {
             let kind = number(args.first().copied())?;
@@ -637,18 +682,33 @@ pub(super) async fn component(i: &In<'_>, action: &str, args: &[&str]) -> Result
                     .map(|(n, line)| super::applications::answer(i, line, &format!("q{n}")))
                     .collect::<Result<_>>()?
             };
+            let about = match (args.get(2), args.get(3)) {
+                (Some(channel), Some(message)) => Some(format!(
+                    "https://discord.com/channels/{}/{channel}/{message}",
+                    i.guild
+                )),
+                _ => None,
+            };
             match i
                 .app
-                .open_ticket(i.guild, i.user, kind, answers, i.key())
+                .open_ticket_as(
+                    i.guild,
+                    i.user,
+                    args.get(1).copied().unwrap_or(i.user),
+                    kind,
+                    answers,
+                    about.as_deref(),
+                    i.key(),
+                )
                 .await?
             {
                 Opened::New(channel) => i.done(&format!(
                     "{} <#{channel}>",
-                    i.t("Your ticket is ready:", "تذكرتك جاهزة:")
+                    i.t("The ticket is ready:", "التذكرة جاهزة:")
                 )),
                 Opened::Existing(Some(channel)) => i.done(&format!(
                     "{} <#{channel}>",
-                    i.t("You already have one open:", "لديك تذكرة مفتوحة:")
+                    i.t("One is already open:", "توجد تذكرة مفتوحة:")
                 )),
                 Opened::Existing(None) => {
                     i.done(i.t("Your ticket is still being created.", "جار إنشاء تذكرتك."))
@@ -666,6 +726,25 @@ pub(super) async fn component(i: &In<'_>, action: &str, args: &[&str]) -> Result
                 "claim" => {
                     i.app.claim_ticket(i.guild, id, i.user).await?;
                     i.done(i.t("This ticket is yours.", "التذكرة الآن باسمك."))
+                }
+                "moveto" => {
+                    i.app
+                        .move_ticket(i.guild, id, i.user, number(selected)?)
+                        .await?;
+                    i.done(i.t("Ticket moved.", "نقلت التذكرة."))
+                }
+                "accept" | "keep" => {
+                    i.app
+                        .answer_close(i.guild, id, i.user, action == "accept")
+                        .await?;
+                    i.done(if action == "accept" {
+                        i.t("Ticket closed.", "أغلقت التذكرة.")
+                    } else {
+                        i.t(
+                            "It stays open. Tell us what is missing.",
+                            "ستبقى مفتوحة. أخبرنا بما ينقص.",
+                        )
+                    })
                 }
                 "unclaim" => {
                     i.app.assign_ticket(i.guild, id, i.user, None).await?;

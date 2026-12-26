@@ -1,6 +1,9 @@
 //! Private support tickets. PostgreSQL owns the state; Discord channels follow it.
 use crate::{
-    App, Error, Result, Text, denied, invalid, now,
+    App, Error, Result, Text, denied,
+    discord::Upload,
+    flow::{self, TypeOptions},
+    invalid, now,
     perms::{self, Guild, Member},
     questions, str_of, text_in,
 };
@@ -24,6 +27,8 @@ pub struct TicketType {
     pub inactivity_hours: i32,
     pub retention_days: i32,
     pub revision: i32,
+    #[sqlx(json)]
+    pub options: TypeOptions,
 }
 
 #[derive(sqlx::FromRow, Clone, Debug)]
@@ -44,6 +49,16 @@ pub struct Ticket {
     pub closed_at: Option<i64>,
     pub last_activity_at: i64,
     pub priority: i32,
+    /// Who has the next word: `staff` or `member`.
+    pub waiting: String,
+    pub tags: Vec<String>,
+    /// Set when staff opened the ticket for the member.
+    pub opened_by: Option<String>,
+    pub closed_by: Option<String>,
+    pub request_reason: Option<String>,
+    pub close_due: Option<i64>,
+    pub merged_into: Option<i64>,
+    pub reopened: i32,
 }
 
 #[derive(Debug)]
@@ -52,20 +67,25 @@ pub enum Opened {
     Existing(Option<String>),
 }
 
-const MEMBER_ACCESS: u64 =
+pub(crate) const MEMBER_ACCESS: u64 =
     perms::VIEW_CHANNEL | perms::SEND_MESSAGES | perms::READ_MESSAGE_HISTORY | perms::ATTACH_FILES;
-const BOT_ACCESS: u64 =
+pub(crate) const BOT_ACCESS: u64 =
     MEMBER_ACCESS | perms::MANAGE_CHANNELS | perms::MANAGE_MESSAGES | perms::EMBED_LINKS;
 
-fn overwrite(id: &str, kind: u8, allow: u64, deny: u64) -> Value {
+pub(crate) fn overwrite(id: &str, kind: u8, allow: u64, deny: u64) -> Value {
     json!({"id": id, "type": kind, "allow": allow.to_string(), "deny": deny.to_string()})
 }
 
-fn reference(number: i64) -> String {
+pub(crate) fn reference(number: i64) -> String {
     format!("ticket-{number:04}")
 }
 
-fn closed_state() -> Error {
+/// How a channel is recognised when Discord's answer to its creation was lost.
+fn topic(ticket: &Ticket) -> String {
+    format!("Ticket {:04}", ticket.number)
+}
+
+pub(crate) fn closed_state() -> Error {
     denied(
         "This ticket is not in a state that allows that.",
         "حالة التذكرة لا تسمح بذلك.",
@@ -76,15 +96,26 @@ pub fn is_staff(kind: &TicketType, member: &Member) -> bool {
     member.manages_guild() || member.in_any(&kind.staff_roles)
 }
 
-fn require_staff(kind: &TicketType, member: &Member) -> Result<()> {
-    if is_staff(kind, member) {
-        Ok(())
-    } else {
-        Err(denied(
+/// Staff of this ticket's team. In a private claim that is only the assignee and server managers.
+pub(crate) fn require_staff(kind: &TicketType, ticket: &Ticket, member: &Member) -> Result<()> {
+    if !is_staff(kind, member) {
+        return Err(denied(
             "Only this ticket's support team can do that.",
             "هذا الإجراء لفريق الدعم المسؤول عن التذكرة فقط.",
-        ))
+        ));
     }
+    if kind.options.claim_mode == "private" && !leads(ticket, member) {
+        return Err(denied(
+            "This ticket is private to its assignee.",
+            "هذه التذكرة خاصة بمن استلمها.",
+        ));
+    }
+    Ok(())
+}
+
+/// Nobody else holds the claim, or this member may overrule it.
+pub(crate) fn leads(ticket: &Ticket, member: &Member) -> bool {
+    member.manages_guild() || ticket.claimed_by.as_ref().is_none_or(|c| *c == member.id)
 }
 
 /// What a reader sees in a message: its content, or the text blocks of a component message.
@@ -121,6 +152,7 @@ pub struct TypeInput {
     pub cooldown_secs: i32,
     pub inactivity_hours: i32,
     pub retention_days: i32,
+    pub options: TypeOptions,
 }
 
 impl App {
@@ -197,6 +229,17 @@ impl App {
                 "اختر قناة سجل من هذا الخادم.",
             ));
         }
+        let options = input.options.check()?;
+        if options
+            .review_channel
+            .as_deref()
+            .is_some_and(|id| !is_kind(id, 0) && !is_kind(id, 5))
+        {
+            return Err(invalid(
+                "Choose a rating channel from this server.",
+                "اختر قناة تقييمات من هذا الخادم.",
+            ));
+        }
         if input.staff_roles.is_empty()
             || input.staff_roles.len() > 10
             || input
@@ -227,14 +270,18 @@ impl App {
                 "الحد الأقصى 25 نوعا من التذاكر.",
             ));
         }
+        let before = match existing {
+            Some((id, _)) => Some(self.ticket_type(guild, id).await?),
+            None => None,
+        };
         let sql = if existing.is_some() {
             "UPDATE ticket_types SET name=$2, description=$3, category_id=$4, staff_roles=$5, log_channel_id=$6,
              accent=$7, questions=$8, enabled=$9, max_open=$10, cooldown_secs=$11, inactivity_hours=$12,
-             retention_days=$13, revision=revision+1 WHERE guild_id=$1 AND id=$14 AND revision=$15 RETURNING id"
+             retention_days=$13, options=$14, revision=revision+1 WHERE guild_id=$1 AND id=$15 AND revision=$16 RETURNING id"
         } else {
             "INSERT INTO ticket_types (guild_id, name, description, category_id, staff_roles, log_channel_id, accent,
-             questions, enabled, max_open, cooldown_secs, inactivity_hours, retention_days)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING id"
+             questions, enabled, max_open, cooldown_secs, inactivity_hours, retention_days, options)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING id"
         };
         let mut query = sqlx::query_scalar(sql)
             .bind(guild)
@@ -249,7 +296,8 @@ impl App {
             .bind(input.max_open)
             .bind(input.cooldown_secs)
             .bind(input.inactivity_hours)
-            .bind(input.retention_days);
+            .bind(input.retention_days)
+            .bind(sqlx::types::Json(options));
         if let Some((id, revision)) = existing {
             query = query.bind(id).bind(revision);
         }
@@ -265,16 +313,57 @@ impl App {
             Err(e) => return Err(e.into()),
         };
         self.audit(guild, actor, "ticket_type.saved", &name).await?;
+        if let Some(old) = before {
+            self.refresh_access(&old, &self.ticket_type(guild, id).await?)
+                .await?;
+        }
         Ok(id)
     }
 
     /// Reserve a ticket, create its private channel and post the intake answers.
+    /// New support roles or claim rules also apply to tickets that are already open.
+    async fn refresh_access(&self, old: &TicketType, new: &TicketType) -> Result<()> {
+        let claims = old.options.claim_mode != new.options.claim_mode;
+        if !claims && old.staff_roles == new.staff_roles {
+            return Ok(());
+        }
+        let open: Vec<Ticket> =
+            sqlx::query_as("SELECT * FROM tickets WHERE type_id=$1 AND status='open'")
+                .bind(new.id)
+                .fetch_all(&self.db)
+                .await?;
+        for ticket in open {
+            let mut drop = old.staff_roles.clone();
+            drop.extend(ticket.claimed_by.clone());
+            if let Err(error) = self.sync_access(new, &ticket, &drop, json!({})).await {
+                tracing::warn!(guild = ticket.guild_id, %error, "ticket access not refreshed");
+            }
+        }
+        Ok(())
+    }
+
     pub async fn open_ticket(
         &self,
         guild: &str,
         user: &str,
         type_id: i64,
         answers: Vec<String>,
+        key: &str,
+    ) -> Result<Opened> {
+        self.open_ticket_as(guild, user, user, type_id, answers, None, key)
+            .await
+    }
+
+    /// `actor` differs from `user` when staff open a ticket for a member. `about` links a message.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn open_ticket_as(
+        &self,
+        guild: &str,
+        actor: &str,
+        user: &str,
+        type_id: i64,
+        answers: Vec<String>,
+        about: Option<&str>,
         key: &str,
     ) -> Result<Opened> {
         let lang = self.lang(guild).await?;
@@ -285,8 +374,25 @@ impl App {
                 "هذا النوع من التذاكر مغلق حاليا.",
             ));
         }
-        self.require_not_blocked(guild, user).await?;
-        let answers: Vec<Value> = if kind.questions.is_empty() {
+        if actor == user {
+            self.require_not_blocked(guild, user).await?;
+            if kind.options.hours_strict && kind.options.away(now()) {
+                return Err(denied(
+                    "The team is away. Try again during support hours.",
+                    "الفريق غير متاح الآن. حاول خلال ساعات الدعم.",
+                ));
+            }
+        } else {
+            let snapshot = Guild::load(self, guild).await?;
+            if !is_staff(&kind, &snapshot.require_member(self, actor).await?) {
+                return Err(denied(
+                    "Only this ticket type's team can open one for a member.",
+                    "يفتحها للعضو فريق هذا النوع فقط.",
+                ));
+            }
+            snapshot.require_member(self, user).await?;
+        }
+        let mut answers: Vec<Value> = if kind.questions.is_empty() {
             answers
                 .first()
                 .map(|a| text_in(a, 0, 1000))
@@ -308,6 +414,12 @@ impl App {
                 })
                 .collect::<Result<_>>()?
         };
+        if let Some(link) = about {
+            answers.push(json!([
+                lang.t("About this message", "عن هذه الرسالة"),
+                link
+            ]));
+        }
         if !self.once(&format!("ticket-open:{key}")).await? {
             return Err(denied(
                 "That request was already handled.",
@@ -343,7 +455,7 @@ impl App {
         .bind(type_id)
         .fetch_one(&mut *tx)
         .await?;
-        if last.is_some_and(|at| now() - at < i64::from(kind.cooldown_secs)) {
+        if actor == user && last.is_some_and(|at| now() - at < i64::from(kind.cooldown_secs)) {
             return Err(denied(
                 "Wait a little before opening another ticket.",
                 "انتظر قليلا قبل فتح تذكرة أخرى.",
@@ -357,8 +469,8 @@ impl App {
         .fetch_one(&mut *tx)
         .await?;
         let id: i64 = sqlx::query_scalar(
-            "INSERT INTO tickets (guild_id, number, type_id, opener_id, status, slot, answers, created_at, last_activity_at)
-             VALUES ($1,$2,$3,$4,'pending',$5,$6,$7,$7) RETURNING id",
+            "INSERT INTO tickets (guild_id, number, type_id, opener_id, status, slot, answers, created_at, last_activity_at, opened_by)
+             VALUES ($1,$2,$3,$4,'pending',$5,$6,$7,$7,$8) RETURNING id",
         )
         .bind(guild)
         .bind(number)
@@ -367,6 +479,7 @@ impl App {
         .bind(slot)
         .bind(Value::Array(answers))
         .bind(now())
+        .bind((actor != user).then_some(actor))
         .fetch_one(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -421,30 +534,22 @@ impl App {
                 "تصنيف التذاكر لم يعد موجودا.",
             ));
         }
-        let mut overwrites = vec![
-            overwrite(&ticket.guild_id, 0, 0, perms::VIEW_CHANNEL),
-            overwrite(&ticket.opener_id, 1, MEMBER_ACCESS, 0),
-            overwrite(
-                &guild.bot.id,
-                1,
-                BOT_ACCESS
-                    & (guild.bot.permissions
-                        | if guild.bot.has(perms::ADMINISTRATOR) {
-                            u64::MAX
-                        } else {
-                            0
-                        }),
-                0,
-            ),
-        ];
-        overwrites.extend(
-            kind.staff_roles
-                .iter()
-                .map(|r| overwrite(r, 0, MEMBER_ACCESS, 0)),
+        let overwrites = Self::ticket_access(
+            &guild,
+            kind,
+            ticket,
+            std::slice::from_ref(&ticket.opener_id),
         );
+        let opener = guild.require_member(self, &ticket.opener_id).await?.name;
+        let name = kind
+            .options
+            .channel_name
+            .replace("{number}", &format!("{:04}", ticket.number))
+            .replace("{user}", &opener)
+            .replace("{type}", &kind.name);
         let body = json!({
-            "name": reference(ticket.number), "type": 0, "parent_id": kind.category_id,
-            "topic": format!("Ticket {:04}", ticket.number), "permission_overwrites": overwrites,
+            "name": flow::slug(&name), "type": 0, "parent_id": kind.category_id,
+            "topic": topic(ticket), "permission_overwrites": overwrites,
         });
         let created = self
             .discord
@@ -485,17 +590,38 @@ impl App {
             .await?;
         let lang = self.lang(&ticket.guild_id).await?;
         let picture = self.avatar(&ticket.guild_id, &ticket.opener_id).await;
-        let mut blocks = vec![crate::heading(
-            &format!(
-                "## {} {:04}\n<@{}> · <t:{}:R>\n-# {}",
-                kind.name,
-                ticket.number,
-                ticket.opener_id,
-                ticket.created_at,
+        let options = &kind.options;
+        let mut welcome = if options.welcome.is_empty() {
+            format!(
+                "-# {}",
                 lang.t(
                     "A staff member will be with you soon. Add anything that helps.",
                     "سيكون معك أحد أفراد الطاقم قريبا. أضف ما يساعد."
                 )
+            )
+        } else {
+            options
+                .welcome
+                .replace("{user}", &format!("<@{}>", ticket.opener_id))
+        };
+        if options.away(now()) {
+            welcome.push_str(&format!(
+                "\n-# {}{}",
+                lang.t(
+                    "The team is away now and will reply during support hours.",
+                    "الفريق غير متاح الآن وسيرد خلال ساعات الدعم."
+                ),
+                options.hours_line()
+            ));
+        }
+        let mut blocks = vec![crate::heading(
+            &format!(
+                "## {} {:04}\n<@{}> · <t:{}:R>\n{welcome}{}",
+                kind.name,
+                ticket.number,
+                ticket.opener_id,
+                ticket.created_at,
+                flow::mentions(kind)
             ),
             picture.as_deref(),
         )];
@@ -526,30 +652,52 @@ impl App {
                 ),
             ])]),
         ]));
-        let card = ui::message(vec![ui::container(blocks, Some(kind.accent as u32))])?;
+        let mut card = ui::message(vec![ui::container(blocks, Some(kind.accent as u32))])?;
+        flow::allow_ping(&mut card, kind, Some(&ticket.opener_id));
         self.discord.send(channel, card, vec![]).await?;
-        self.support_log(kind, ticket, Text::new("opened", "فتحت"), &ticket.opener_id)
-            .await;
+        let (event, actor) = match &ticket.opened_by {
+            Some(staff) => (Text::new("opened for the member by", "فتحها للعضو"), staff),
+            None => (Text::new("opened", "فتحت"), &ticket.opener_id),
+        };
+        self.support_log(kind, ticket, event, actor).await;
         Ok(())
     }
 
     /// Find the channel of a reservation whose creation response never arrived.
     pub async fn reconcile_ticket(&self, ticket: &Ticket) -> Result<Option<String>> {
         let kind = self.ticket_type(&ticket.guild_id, ticket.type_id).await?;
-        let name = reference(ticket.number);
+        let name = topic(ticket);
         let found = self
             .discord
             .channels(&ticket.guild_id)
             .await?
             .into_iter()
-            .find(|c| c["name"] == name.as_str() && c["parent_id"] == kind.category_id.as_str());
+            .find(|c| c["topic"] == name.as_str() && c["parent_id"] == kind.category_id.as_str());
         let Some(found) = found else { return Ok(None) };
         let channel = str_of(&found, "id").to_owned();
         self.adopt_channel(&kind, ticket, &channel).await?;
         Ok(Some(channel))
     }
 
-    async fn support_log(&self, kind: &TicketType, ticket: &Ticket, event: Text, actor: &str) {
+    pub(crate) async fn support_log(
+        &self,
+        kind: &TicketType,
+        ticket: &Ticket,
+        event: Text,
+        actor: &str,
+    ) {
+        self.support_log_with(kind, ticket, event, actor, None)
+            .await
+    }
+
+    async fn support_log_with(
+        &self,
+        kind: &TicketType,
+        ticket: &Ticket,
+        event: Text,
+        actor: &str,
+        file: Option<Upload>,
+    ) {
         if let Err(error) = self.ticket_event(ticket.id, actor, event).await {
             tracing::warn!(guild = ticket.guild_id, %error, "ticket history not stored");
         }
@@ -569,8 +717,10 @@ impl App {
                 ticket.number,
                 event.get(lang)
             );
+            let mut blocks = vec![ui::text(&line)];
+            blocks.extend(file.iter().map(|(name, _)| ui::file(name)));
             self.discord
-                .send(channel, ui::message(vec![ui::text(&line)])?, vec![])
+                .send(channel, ui::message(blocks)?, file.into_iter().collect())
                 .await?;
             Ok(())
         }
@@ -595,15 +745,8 @@ impl App {
     pub async fn claim_ticket(&self, guild: &str, id: i64, actor: &str) -> Result<()> {
         let ticket = self.ticket(guild, id).await?;
         let (kind, _, member) = self.staff_context(&ticket, actor).await?;
-        require_staff(&kind, &member)?;
-        let done = sqlx::query(
-            "UPDATE tickets SET claimed_by=$2 WHERE id=$1 AND status='open' AND claimed_by IS NULL",
-        )
-        .bind(id)
-        .bind(actor)
-        .execute(&self.db)
-        .await?;
-        if done.rows_affected() == 0 {
+        require_staff(&kind, &ticket, &member)?;
+        if ticket.claimed_by.is_some() || !self.change_claim(&kind, &ticket, Some(actor)).await? {
             return Err(denied(
                 "Someone already claimed this ticket, or it is closed.",
                 "استلم شخص آخر هذه التذكرة أو أنها مغلقة.",
@@ -624,25 +767,22 @@ impl App {
     ) -> Result<()> {
         let ticket = self.ticket(guild, id).await?;
         let (kind, snapshot, member) = self.staff_context(&ticket, actor).await?;
-        require_staff(&kind, &member)?;
-        if ticket.claimed_by.as_deref().is_some_and(|c| c != actor) && !member.manages_guild() {
+        require_staff(&kind, &ticket, &member)?;
+        if !leads(&ticket, &member) {
             return Err(denied(
                 "Only the assignee or a server manager can change this claim.",
                 "يغير الاستلام المكلف أو مدير الخادم فقط.",
             ));
         }
-        if let Some(to) = to {
-            require_staff(&kind, &snapshot.require_member(self, to).await?)?;
+        if let Some(to) = to
+            && !is_staff(&kind, &snapshot.require_member(self, to).await?)
+        {
+            return Err(denied(
+                "That member is not on this ticket's team.",
+                "هذا العضو ليس من فريق التذكرة.",
+            ));
         }
-        let done = sqlx::query(
-            "UPDATE tickets SET claimed_by=$2 WHERE id=$1 AND status='open' AND claimed_by IS NOT DISTINCT FROM $3",
-        )
-        .bind(id)
-        .bind(to)
-        .bind(&ticket.claimed_by)
-        .execute(&self.db)
-        .await?;
-        if done.rows_affected() == 0 {
+        if !self.change_claim(&kind, &ticket, to).await? {
             return Err(Error::Conflict);
         }
         let event = if to.is_some() {
@@ -665,7 +805,7 @@ impl App {
     ) -> Result<()> {
         let ticket = self.ticket(guild, id).await?;
         let (kind, snapshot, member) = self.staff_context(&ticket, actor).await?;
-        require_staff(&kind, &member)?;
+        require_staff(&kind, &ticket, &member)?;
         let channel = ticket
             .channel_id
             .as_deref()
@@ -702,8 +842,8 @@ impl App {
             if removed.rows_affected() == 0 {
                 return Err(Error::NotFound);
             }
-            self.discord
-                .delete_overwrite(channel, user, "Ticket participant removed")
+            // Rebuilt rather than deleted: an assignee who was also added keeps their own access.
+            self.sync_access(&kind, &ticket, &[user.to_owned()], json!({}))
                 .await?;
         }
         self.audit(
@@ -718,30 +858,20 @@ impl App {
     pub async fn rename_ticket(&self, guild: &str, id: i64, actor: &str, name: &str) -> Result<()> {
         let ticket = self.ticket(guild, id).await?;
         let (kind, _, member) = self.staff_context(&ticket, actor).await?;
-        require_staff(&kind, &member)?;
+        require_staff(&kind, &ticket, &member)?;
         let channel = ticket
             .channel_id
             .as_deref()
             .filter(|_| ticket.status == "open")
             .ok_or_else(closed_state)?;
-        let slug: String = text_in(name, 1, 90)?
-            .to_lowercase()
-            .chars()
-            .map(|c| {
-                if c.is_alphanumeric() || c == '_' {
-                    c
-                } else {
-                    '-'
-                }
-            })
-            .collect();
+        let slug = flow::slug(&text_in(name, 1, 90)?);
         self.discord
             .update_channel(channel, json!({"name": slug}), "Ticket renamed")
             .await?;
         self.audit(guild, actor, "ticket.rename", &slug).await
     }
 
-    async fn participants(&self, ticket: &Ticket) -> Result<Vec<String>> {
+    pub(crate) async fn participants(&self, ticket: &Ticket) -> Result<Vec<String>> {
         let mut users: Vec<String> =
             sqlx::query_scalar("SELECT user_id FROM ticket_participants WHERE ticket_id=$1")
                 .bind(ticket.id)
@@ -751,7 +881,7 @@ impl App {
         Ok(users)
     }
 
-    /// The opener or staff close a ticket. `actor` None is the inactivity sweep.
+    /// The opener or staff close a ticket. `actor` None is automatic closing.
     pub async fn close_ticket(
         &self,
         guild: &str,
@@ -761,38 +891,89 @@ impl App {
     ) -> Result<()> {
         let ticket = self.ticket(guild, id).await?;
         let kind = self.ticket_type(guild, ticket.type_id).await?;
-        let reason = text_in(reason, 1, 500)?;
         if let Some(actor) = actor
-            && actor != ticket.opener_id
+            && (actor != ticket.opener_id || !kind.options.member_close)
         {
             let snapshot = Guild::load(self, guild).await?;
-            require_staff(&kind, &snapshot.require_member(self, actor).await?)?;
+            require_staff(&kind, &ticket, &snapshot.require_member(self, actor).await?)?;
         }
+        self.finish_ticket(&ticket, &kind, actor, reason, true)
+            .await
+    }
+
+    /// Lock the channel, save the conversation and tell everyone. Callers check who may do this.
+    pub(crate) async fn finish_ticket(
+        &self,
+        ticket: &Ticket,
+        kind: &TicketType,
+        actor: Option<&str>,
+        reason: &str,
+        ask: bool,
+    ) -> Result<()> {
+        let (guild, id) = (ticket.guild_id.as_str(), ticket.id);
+        let reason = text_in(reason, 1, 500)?;
         let done = sqlx::query(
-            "UPDATE tickets SET status='closed', close_reason=$2, closed_at=$3 WHERE id=$1 AND status='open'",
+            "UPDATE tickets SET status='closed', close_reason=$2, closed_at=$3, closed_by=$4, request_reason=NULL,
+             close_due=NULL WHERE id=$1 AND status='open'",
         )
         .bind(id)
         .bind(&reason)
         .bind(now())
+        .bind(actor)
         .execute(&self.db)
         .await?;
         if done.rows_affected() == 0 {
             return Err(closed_state());
         }
         let lang = self.lang(guild).await?;
+        let rate = ui::button(
+            &format!("t:rate:{id}"),
+            lang.t("Rate support", "قيم الدعم"),
+            ui::Style::Primary,
+        );
+        let mut file = None;
         if let Some(channel) = ticket.channel_id.as_deref() {
-            for user in self.participants(&ticket).await? {
+            for user in self.participants(ticket).await? {
                 let read_only = overwrite(
                     &user,
                     1,
                     perms::VIEW_CHANNEL | perms::READ_MESSAGE_HISTORY,
                     perms::SEND_MESSAGES,
                 );
-                self.discord
+                if let Err(error) = self
+                    .discord
                     .set_overwrite(channel, &user, read_only, "Ticket closed")
-                    .await?;
+                    .await
+                    && self.discord.member(guild, &user).await?.is_some()
+                {
+                    return Err(error);
+                }
             }
-            self.snapshot_transcript(&ticket, &kind).await?;
+            self.snapshot_transcript(ticket, kind, true).await?;
+            if kind.options.save_transcript {
+                let now_closed = self.ticket(guild, id).await?;
+                file = Some(self.stored_transcript(now_closed).await?.file("html", lang));
+            }
+            let mut buttons = vec![
+                ui::button(
+                    &format!("t:reopen:{id}"),
+                    lang.t("Reopen", "إعادة فتح"),
+                    ui::Style::Secondary,
+                ),
+                ui::button(
+                    &format!("t:transcript:{id}"),
+                    lang.t("Transcript", "نسخة المحادثة"),
+                    ui::Style::Secondary,
+                ),
+                ui::button(
+                    &format!("t:delete:{id}"),
+                    lang.t("Delete", "حذف"),
+                    ui::Style::Danger,
+                ),
+            ];
+            if ask {
+                buttons.insert(0, rate.clone());
+            }
             let card = ui::message(vec![ui::container(
                 vec![
                     ui::text(&format!(
@@ -810,38 +991,58 @@ impl App {
                             .as_ref()
                             .map_or("-".to_owned(), |u| format!("<@{u}>"))
                     )),
-                    ui::row(vec![
-                        ui::button(
-                            &format!("t:rate:{id}"),
-                            lang.t("Rate support", "قيم الدعم"),
-                            ui::Style::Primary,
-                        ),
-                        ui::button(
-                            &format!("t:reopen:{id}"),
-                            lang.t("Reopen", "إعادة فتح"),
-                            ui::Style::Secondary,
-                        ),
-                        ui::button(
-                            &format!("t:delete:{id}"),
-                            lang.t("Delete", "حذف"),
-                            ui::Style::Danger,
-                        ),
-                    ]),
+                    ui::row(buttons),
                 ],
                 Some(kind.accent as u32),
             )])?;
             self.discord.send(channel, card, vec![]).await?;
         }
-        let actor = actor.unwrap_or("0");
-        self.support_log(&kind, &ticket, Text::new("closed by", "أغلقها"), actor)
-            .await;
+        self.support_log_with(
+            kind,
+            ticket,
+            Text::new("closed by", "أغلقها"),
+            actor.unwrap_or("0"),
+            file,
+        )
+        .await;
+        if ask && kind.options.dm {
+            let server: Option<String> =
+                sqlx::query_scalar("SELECT name FROM guilds WHERE guild_id=$1")
+                    .bind(guild)
+                    .fetch_optional(&self.db)
+                    .await?;
+            let card = ui::message(vec![ui::container(
+                vec![
+                    ui::text(&format!(
+                        "## {} {:04}\n{}\n{reason}\n-# {}",
+                        kind.name,
+                        ticket.number,
+                        lang.t("Your ticket was closed.", "أغلقت تذكرتك."),
+                        server.unwrap_or_default()
+                    )),
+                    ui::row(vec![
+                        rate,
+                        ui::button(
+                            &format!("t:transcript:{id}"),
+                            lang.t("Transcript", "نسخة المحادثة"),
+                            ui::Style::Secondary,
+                        ),
+                    ]),
+                ],
+                Some(kind.accent as u32),
+            )])?;
+            if self.discord.dm(&ticket.opener_id, card).await.is_err() {
+                let event = Text::new("closing message not delivered to", "لم تصل رسالة الإغلاق إلى");
+                self.ticket_event(id, &ticket.opener_id, event).await?;
+            }
+        }
         Ok(())
     }
 
     pub async fn reopen_ticket(&self, guild: &str, id: i64, actor: &str) -> Result<()> {
         let ticket = self.ticket(guild, id).await?;
         let (kind, _, member) = self.staff_context(&ticket, actor).await?;
-        require_staff(&kind, &member)?;
+        require_staff(&kind, &ticket, &member)?;
         let channel = ticket
             .channel_id
             .as_deref()
@@ -858,7 +1059,7 @@ impl App {
         }
         // Take a free slot; the partial unique index rejects a second open ticket beyond the limit.
         let done = sqlx::query(
-            "UPDATE tickets SET status='open', closed_at=NULL, warned_at=NULL, last_activity_at=$2, slot=(
+            "UPDATE tickets SET status='open', closed_at=NULL, warned_at=NULL, last_activity_at=$2, waiting='staff', reopened=reopened+1, slot=(
                SELECT coalesce(min(s), 0) FROM generate_series(0, $3 - 1) s WHERE s NOT IN (
                  SELECT slot FROM tickets o WHERE o.guild_id=tickets.guild_id AND o.opener_id=tickets.opener_id
                    AND o.type_id=tickets.type_id AND o.status IN ('pending','open','uncertain')))
@@ -904,23 +1105,38 @@ impl App {
     pub async fn delete_ticket(&self, guild: &str, id: i64, actor: &str) -> Result<()> {
         let ticket = self.ticket(guild, id).await?;
         let (kind, _, member) = self.staff_context(&ticket, actor).await?;
-        require_staff(&kind, &member)?;
+        require_staff(&kind, &ticket, &member)?;
+        self.remove_ticket(&ticket, &kind, actor).await
+    }
+
+    async fn remove_ticket(&self, ticket: &Ticket, kind: &TicketType, actor: &str) -> Result<()> {
         if ticket.status == "deleted" {
             return Err(closed_state());
         }
         if let Some(channel) = ticket.channel_id.as_deref() {
-            if ticket.status == "open" {
-                self.snapshot_transcript(&ticket, &kind).await?;
+            let saved: bool =
+                sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM transcripts WHERE ticket_id=$1)")
+                    .bind(ticket.id)
+                    .fetch_one(&self.db)
+                    .await?;
+            // Never lose the only copy.
+            if ticket.status == "open" || !saved {
+                self.snapshot_transcript(ticket, kind, true).await?;
             }
             match self.discord.delete_channel(channel, "Ticket deleted").await {
                 Ok(()) | Err(Error::Discord(tidewire::Error::Api { status: 404, .. })) => {}
                 Err(e) => return Err(e),
             }
         }
-        self.set_status(id, "deleted").await?;
-        self.audit(guild, actor, "ticket.delete", &reference(ticket.number))
-            .await?;
-        self.support_log(&kind, &ticket, Text::new("deleted by", "حذفها"), actor)
+        self.set_status(ticket.id, "deleted").await?;
+        self.audit(
+            &ticket.guild_id,
+            actor,
+            "ticket.delete",
+            &reference(ticket.number),
+        )
+        .await?;
+        self.support_log(kind, ticket, Text::new("deleted by", "حذفها"), actor)
             .await;
         Ok(())
     }
@@ -941,7 +1157,7 @@ impl App {
         }
         let done = sqlx::query(
             "UPDATE tickets SET rating=$4, rating_comment=$5 WHERE id=$1 AND guild_id=$2 AND opener_id=$3
-             AND status IN ('closed','deleted') AND rating IS NULL",
+             AND status IN ('closed','deleted') AND merged_into IS NULL AND rating IS NULL",
         )
         .bind(id)
         .bind(guild)
@@ -956,99 +1172,54 @@ impl App {
                 "صاحب التذكرة فقط يقيمها بعد إغلاقها ولمرة واحدة.",
             ));
         }
-        Ok(())
-    }
-
-    /// Store text of up to 2,000 recent messages. Attachments are listed by name, never fetched.
-    async fn snapshot_transcript(&self, ticket: &Ticket, kind: &TicketType) -> Result<()> {
-        let Some(channel) = ticket.channel_id.as_deref() else {
-            return Ok(());
-        };
-        let mut lines: Vec<Value> = Vec::new();
-        let mut before: Option<String> = None;
-        let mut complete = true;
-        for page in 0..20 {
-            let batch = self.discord.messages(channel, before.as_deref()).await?;
-            for message in &batch {
-                let author = &message["author"];
-                let content = str_of(message, "content");
-                let files: Vec<&str> = message["attachments"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|a| a["filename"].as_str())
-                    .collect();
-                // Empty content from a person means the Message Content intent is unavailable.
-                if content.is_empty()
-                    && files.is_empty()
-                    && author["bot"] != true
-                    && message["components"].as_array().is_none_or(Vec::is_empty)
-                {
-                    complete = false;
-                }
-                lines.push(json!({
-                    "author": author["global_name"].as_str().or_else(|| author["username"].as_str()).unwrap_or("Unknown"),
-                    "at": message["timestamp"], "content": message_text(message), "files": files,
-                }));
-            }
-            before = batch.last().map(|m| str_of(m, "id").to_owned());
-            if batch.len() < 100 {
-                break;
-            }
-            if page == 19 {
-                complete = false;
-            }
-        }
-        lines.reverse();
-        sqlx::query(
-            "INSERT INTO transcripts VALUES ($1,$2,$3,$4,$5)
-             ON CONFLICT (ticket_id) DO UPDATE SET messages=$3, complete=$4, expires_at=$5",
-        )
-        .bind(ticket.id)
-        .bind(&ticket.guild_id)
-        .bind(Value::Array(lines))
-        .bind(complete)
-        .bind(now() + i64::from(kind.retention_days) * 86_400)
-        .execute(&self.db)
-        .await?;
-        Ok(())
-    }
-
-    /// The stored transcript, for staff of the ticket's team or its opener. Access is logged.
-    pub async fn transcript(
-        &self,
-        guild: &str,
-        id: i64,
-        actor: &str,
-    ) -> Result<(Ticket, Value, bool)> {
         let ticket = self.ticket(guild, id).await?;
         let kind = self.ticket_type(guild, ticket.type_id).await?;
-        if actor != ticket.opener_id {
-            let snapshot = Guild::load(self, guild).await?;
-            require_staff(&kind, &snapshot.require_member(self, actor).await?)?;
-        }
-        if ticket.status == "open" {
-            self.snapshot_transcript(&ticket, &kind).await?;
-        }
-        let row: Option<(Value, bool)> = sqlx::query_as(
-            "SELECT messages, complete FROM transcripts WHERE ticket_id=$1 AND expires_at > $2",
-        )
-        .bind(id)
-        .bind(now())
-        .fetch_optional(&self.db)
-        .await?;
-        let (messages, complete) = row.ok_or(Error::NotFound)?;
-        self.audit(guild, actor, "ticket.transcript", &reference(ticket.number))
+        self.ticket_event(id, actor, Text::new("rated by", "قيمها"))
             .await?;
-        Ok((ticket, messages, complete))
+        if let Some(channel) = kind.options.review_channel.as_deref()
+            && rating <= kind.options.low_rating
+        {
+            let lang = self.lang(guild).await?;
+            let agent = ticket
+                .claimed_by
+                .as_ref()
+                .map_or("-".to_owned(), |u| format!("<@{u}>"));
+            let card = ui::message(vec![ui::container(
+                vec![
+                    ui::text(&format!(
+                        "### {} {:04} · {rating} / 5\n{}\n-# <@{actor}> · {} {agent}",
+                        kind.name,
+                        ticket.number,
+                        ticket.rating_comment.as_deref().unwrap_or_default(),
+                        lang.t("Handled by", "تولاها"),
+                    )),
+                    ui::row(vec![ui::link(
+                        &format!("{}/guilds/{guild}/tickets/{id}", self.dashboard_url),
+                        lang.t("Open ticket", "افتح التذكرة"),
+                    )]),
+                ],
+                Some(kind.accent as u32),
+            )])?;
+            // The rating is stored; a missing channel only costs the notice.
+            if let Err(error) = self.discord.send(channel, card, vec![]).await {
+                tracing::warn!(%guild, %error, "rating notice not delivered");
+            }
+        }
+        Ok(())
     }
 
     /// Record activity in a ticket channel, which postpones automatic closure.
     pub async fn ticket_activity(&self, guild: &str, channel: &str, author: &str) -> Result<()> {
+        // The channel is private, so anyone but the opener and added members is staff.
         sqlx::query(
-            "UPDATE tickets SET last_activity_at=$3, warned_at=NULL,
-             first_response_at=CASE WHEN opener_id <> $4 THEN coalesce(first_response_at, $3) ELSE first_response_at END
-             WHERE guild_id=$1 AND channel_id=$2 AND status='open'",
+            "UPDATE tickets t SET last_activity_at=$3, warned_at=NULL,
+             first_response_at=CASE WHEN a.staff THEN coalesce(t.first_response_at, $3) ELSE t.first_response_at END,
+             waiting=CASE WHEN a.staff THEN 'member' WHEN t.opener_id=$4 THEN 'staff' ELSE t.waiting END,
+             close_due=CASE WHEN t.opener_id=$4 THEN NULL ELSE t.close_due END
+             FROM (SELECT id, opener_id <> $4 AND NOT EXISTS (
+                 SELECT 1 FROM ticket_participants p WHERE p.ticket_id=tickets.id AND p.user_id=$4) AS staff
+               FROM tickets WHERE guild_id=$1 AND channel_id=$2 AND status='open') a
+             WHERE t.id=a.id",
         )
         .bind(guild)
         .bind(channel)
@@ -1070,48 +1241,63 @@ impl App {
 
     /// Warn idle tickets, then close them a day after the warning.
     pub async fn sweep_inactive_tickets(&self) -> Result<()> {
-        let warn: Vec<(i64, String, String)> = sqlx::query_as(
+        let warn: Vec<(String, String, String)> = sqlx::query_as(
             "UPDATE tickets t SET warned_at=$1 FROM ticket_types k
-             WHERE t.type_id=k.id AND t.status='open' AND t.warned_at IS NULL AND k.inactivity_hours > 0
+             WHERE t.type_id=k.id AND t.status='open' AND t.waiting='member' AND t.warned_at IS NULL AND k.inactivity_hours > 0
              AND t.last_activity_at < $1 - k.inactivity_hours * 3600
-             RETURNING t.id, t.guild_id, t.channel_id",
+             RETURNING t.opener_id, t.guild_id, t.channel_id",
         )
         .bind(now())
         .fetch_all(&self.db)
         .await?;
-        for (_, guild, channel) in warn {
+        for (opener, guild, channel) in warn {
             let lang = self.lang(&guild).await?;
             let note = lang.t(
-                "No recent activity. This ticket closes in 24 hours unless someone replies.",
-                "لا يوجد نشاط مؤخرا. تغلق التذكرة خلال 24 ساعة ما لم يرد أحد.",
+                "are you still there? This ticket closes in 24 hours unless you reply.",
+                "هل ما زلت هنا؟ تغلق التذكرة خلال 24 ساعة ما لم ترد.",
             );
-            if let Err(error) = self
-                .discord
-                .send(&channel, ui::message(vec![ui::text(note)])?, vec![])
-                .await
-            {
+            let mut card = ui::message(vec![ui::text(&format!("<@{opener}> {note}"))])?;
+            card["allowed_mentions"] = json!({"parse": [], "users": [opener]});
+            if let Err(error) = self.discord.send(&channel, card, vec![]).await {
                 tracing::warn!(%guild, %error, "inactivity warning not delivered");
             }
         }
-        let close: Vec<(i64, String)> = sqlx::query_as(
-            "SELECT id, guild_id FROM tickets WHERE status='open' AND warned_at < $1 LIMIT 100",
+        let close: Vec<(i64, String, Option<String>)> = sqlx::query_as(
+            "SELECT id, guild_id, CASE WHEN close_due < $1 THEN request_reason END FROM tickets
+             WHERE status='open' AND (warned_at < $1 - 86400 OR close_due < $1) LIMIT 100",
         )
-        .bind(now() - 86_400)
+        .bind(now())
         .fetch_all(&self.db)
         .await?;
-        for (id, guild) in close {
-            let reason = self
+        for (id, guild, asked) in close {
+            let idle = self
                 .lang(&guild)
                 .await?
                 .t("Closed after inactivity.", "أغلقت لعدم النشاط.");
+            let reason = asked.as_deref().unwrap_or(idle);
             if let Err(error) = self.close_ticket(&guild, id, None, reason).await {
-                tracing::warn!(%guild, %error, "inactive ticket not closed");
+                tracing::warn!(%guild, %error, "ticket not closed automatically");
+            }
+        }
+        let old: Vec<Ticket> = sqlx::query_as(
+            "SELECT t.* FROM tickets t JOIN ticket_types k ON k.id=t.type_id
+             WHERE t.status='closed' AND (k.options->>'delete_hours')::int > 0
+             AND t.closed_at < $1 - (k.options->>'delete_hours')::int * 3600 LIMIT 50",
+        )
+        .bind(now())
+        .fetch_all(&self.db)
+        .await?;
+        for ticket in old {
+            let kind = self.ticket_type(&ticket.guild_id, ticket.type_id).await?;
+            if let Err(error) = self.remove_ticket(&ticket, &kind, "0").await {
+                tracing::warn!(guild = ticket.guild_id, %error, "closed ticket not deleted");
             }
         }
         Ok(())
     }
 
     /// The panel a member sees, built from the types that are still enabled.
+    #[allow(clippy::too_many_arguments)]
     pub async fn panel_card(
         &self,
         guild: &str,
@@ -1120,39 +1306,57 @@ impl App {
         body: &str,
         accent: u32,
         type_ids: &[i64],
+        buttons: bool,
     ) -> Result<Value> {
         let lang = self.lang(guild).await?;
         let types = self.ticket_types(guild).await?;
-        let options: Vec<Value> = types
+        let shown: Vec<&TicketType> = types
             .iter()
             .filter(|t| t.enabled && type_ids.contains(&t.id))
-            .map(|t| {
-                let option = ui::option(&t.name, &t.id.to_string());
-                if t.description.is_empty() {
-                    option
-                } else {
-                    option.description(&t.description)
-                }
-            })
             .collect();
-        if options.is_empty() {
+        if shown.is_empty() {
             return Err(invalid(
                 "Select at least one enabled ticket type.",
                 "اختر نوع تذكرة مفعلا على الأقل.",
             ));
         }
         let picture = Guild::load(self, guild).await?.icon();
-        Ok(ui::message(vec![ui::container(
-            vec![
-                crate::heading(&format!("## {title}\n{body}"), picture.as_deref()),
-                ui::separator(false),
-                ui::row(vec![
-                    ui::string_select(&format!("t:panel:{panel}"), options)
-                        .placeholder(lang.t("Choose a topic", "اختر موضوعا")),
-                ]),
-            ],
-            Some(accent),
-        )])?)
+        let mut blocks = vec![
+            crate::heading(&format!("## {title}\n{body}"), picture.as_deref()),
+            ui::separator(false),
+        ];
+        if buttons {
+            blocks.extend(shown.chunks(5).map(|line| {
+                ui::row(
+                    line.iter()
+                        .map(|t| {
+                            ui::button(
+                                &format!("t:panel:{panel}:{}", t.id),
+                                &t.name,
+                                ui::Style::Secondary,
+                            )
+                        })
+                        .collect(),
+                )
+            }));
+        } else {
+            let options = shown
+                .iter()
+                .map(|t| {
+                    let option = ui::option(&t.name, &t.id.to_string());
+                    if t.description.is_empty() {
+                        option
+                    } else {
+                        option.description(&t.description)
+                    }
+                })
+                .collect();
+            blocks.push(ui::row(vec![
+                ui::string_select(&format!("t:panel:{panel}"), options)
+                    .placeholder(lang.t("Choose a topic", "اختر موضوعا")),
+            ]));
+        }
+        Ok(ui::message(vec![ui::container(blocks, Some(accent))])?)
     }
 
     /// Create or edit a panel and keep its Discord message in step.
@@ -1167,6 +1371,7 @@ impl App {
         accent: i32,
         type_ids: &[i64],
         channel: &str,
+        buttons: bool,
     ) -> Result<i64> {
         let title = text_in(title, 1, 100)?;
         let body = text_in(body, 1, 1500)?;
@@ -1181,7 +1386,7 @@ impl App {
             ));
         }
         // Validate the card before anything is stored.
-        self.panel_card(guild, 0, &title, &body, accent as u32, type_ids)
+        self.panel_card(guild, 0, &title, &body, accent as u32, type_ids, buttons)
             .await?;
         let previous: Option<(Option<String>, String)> = match existing {
             Some((id, _)) => {
@@ -1197,7 +1402,7 @@ impl App {
         };
         let id: i64 = match existing {
             Some((id, revision)) => sqlx::query_scalar(
-                "UPDATE panels SET title=$4, body=$5, accent=$6, type_ids=$7, channel_id=$8, revision=revision+1
+                "UPDATE panels SET title=$4, body=$5, accent=$6, type_ids=$7, channel_id=$8, buttons=$9, revision=revision+1
                  WHERE guild_id=$1 AND id=$2 AND revision=$3 RETURNING id",
             )
             .bind(guild)
@@ -1208,12 +1413,13 @@ impl App {
             .bind(accent)
             .bind(type_ids)
             .bind(channel)
+            .bind(buttons)
             .fetch_optional(&self.db)
             .await?
             .ok_or(Error::Conflict)?,
             None => sqlx::query_scalar(
-                "INSERT INTO panels (guild_id, title, body, accent, type_ids, channel_id)
-                 VALUES ($1,$2,$3,$4,$5,$6) RETURNING id",
+                "INSERT INTO panels (guild_id, title, body, accent, type_ids, channel_id, buttons)
+                 VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id",
             )
             .bind(guild)
             .bind(&title)
@@ -1221,11 +1427,12 @@ impl App {
             .bind(accent)
             .bind(type_ids)
             .bind(channel)
+            .bind(buttons)
             .fetch_one(&self.db)
             .await?,
         };
         let card = self
-            .panel_card(guild, id, &title, &body, accent as u32, type_ids)
+            .panel_card(guild, id, &title, &body, accent as u32, type_ids, buttons)
             .await?;
         let message = previous
             .filter(|(_, old)| old == channel)

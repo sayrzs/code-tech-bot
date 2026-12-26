@@ -136,6 +136,25 @@ pub(crate) fn number(part: Option<&str>) -> Result<i64> {
     part.and_then(|p| p.parse().ok()).ok_or(Error::NotFound)
 }
 
+/// The server behind a button in a closing message, for the member that message was sent to.
+/// These arrive from direct messages, where Discord names no server.
+pub async fn home(app: &App, ctx: &Context) -> Result<Option<String>> {
+    let id = ctx.event.data["data"]["custom_id"]
+        .as_str()
+        .unwrap_or_default();
+    let parts: Vec<&str> = id.split(':').collect();
+    let ["t", "rate" | "ratesave" | "transcript", ticket] = parts[..] else {
+        return Ok(None);
+    };
+    Ok(
+        sqlx::query_scalar("SELECT guild_id FROM tickets WHERE id=$1 AND opener_id=$2")
+            .bind(number(Some(ticket))?)
+            .bind(ctx.user_id())
+            .fetch_optional(&app.db)
+            .await?,
+    )
+}
+
 pub async fn handle(app: &App, ctx: &Context) -> Result<Reply> {
     let event = &ctx.event.data;
     let guild = snowflake(event["guild_id"].as_str().unwrap_or_default())?;
@@ -175,6 +194,7 @@ async fn command(i: &In<'_>, name: &str) -> Result<Reply> {
     match name {
         "ticket-setup" => tickets::setup(i).await,
         "ticket" => tickets::command(i).await,
+        "Open a ticket" => tickets::about_message(i).await,
         "apply" => applications::command(i).await,
         "warn" | "warnings" | "unwarn" | "timeout" | "untimeout" | "kick" | "ban" | "unban"
         | "purge" | "lock" | "unlock" | "slowmode" | "case" | "report" | "appeal" => {

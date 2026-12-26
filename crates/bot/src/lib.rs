@@ -47,8 +47,13 @@ fn public(ctx: &Context) -> bool {
 }
 
 /// Acknowledge within Discord's three seconds, deferring when the work runs long.
-pub async fn interaction(app: &App, ctx: Context) -> tidewire::Result<()> {
-    let Some(guild) = ctx.event.data["guild_id"].as_str().map(str::to_owned) else {
+pub async fn interaction(app: &App, mut ctx: Context) -> tidewire::Result<()> {
+    let mut guild = ctx.event.data["guild_id"].as_str().map(str::to_owned);
+    if guild.is_none() {
+        guild = handlers::home(app, &ctx).await.unwrap_or_default();
+        ctx.event.data["guild_id"] = json!(guild);
+    }
+    let Some(guild) = guild else {
         return ctx.private("Use this inside a server.").await;
     };
     let id = ctx.event.data["id"].as_str().unwrap_or_default();

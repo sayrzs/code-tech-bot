@@ -1,12 +1,12 @@
 "use client";
 
-import { ChevronDown, Plus, SlidersHorizontal } from "lucide-react";
+import { ChevronDown, Download, Plus, SlidersHorizontal } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
 import { ActionForm } from "@/components/action";
-import { Card, duration, Empty, Fold, Person, priorities, Priority, Status, Table, Time } from "@/components/bits";
+import { Card, duration, Empty, Fold, Person, priorities, Priority, Status, Table, Tag, Time, Waiting } from "@/components/bits";
 import { Area, Select, Text } from "@/components/fields";
 import { Title } from "@/components/shell";
 import { HaloToggleGroup } from "@/components/ui/halo-toggle-group";
@@ -17,7 +17,7 @@ import { cn } from "@/lib/utils";
 export function Tickets({ guild, data, query }: { guild: string; data: Data; query: Record<string, string> }) {
   const t = useT();
   const router = useRouter();
-  const filtered = ["q", "type", "priority", "assignee"].some((key) => query[key]);
+  const filtered = ["q", "type", "priority", "assignee", "waiting"].some((key) => query[key]);
   const [more, setMore] = useState(filtered);
   const go = (next: Record<string, string>) => {
     const search = new URLSearchParams(Object.entries({ ...query, ...next }).filter(([, value]) => value));
@@ -48,10 +48,11 @@ export function Tickets({ guild, data, query }: { guild: string; data: Data; que
             role="search" onSubmit={submit} initial={{ height: 0, opacity: 0 }} animate={{ height: "auto", opacity: 1 }} exit={{ height: 0, opacity: 0 }}
             transition={{ type: "spring", stiffness: 380, damping: 38 }} className="overflow-hidden"
           >
-            <div className="mb-4 grid items-end gap-4 rounded-2xl border bg-card p-4 sm:grid-cols-2 lg:grid-cols-[1.4fr_1fr_1fr_1fr_auto]">
-              <label><span className="label">{t("Number, user ID or text", "رقم أو معرف أو نص")}</span><input type="search" name="q" defaultValue={query.q} className="field h-10" /></label>
+            <div className="mb-4 grid items-end gap-4 rounded-2xl border bg-card p-4 sm:grid-cols-2 lg:grid-cols-[1.4fr_1fr_1fr_1fr_1fr_auto]">
+              <label><span className="label">{t("Number, tag, user ID or text", "رقم أو وسم أو معرف أو نص")}</span><input type="search" name="q" defaultValue={query.q} className="field h-10" /></label>
               <Select name="type" label={t("Type", "النوع")} none={t("Any", "الكل")} value={query.type} options={data.types.map((x) => ({ value: String(x.id), label: x.name }))} />
               <Select name="priority" label={t("Priority", "الأولوية")} none={t("Any", "الكل")} value={query.priority} options={priorities(t).map((label, i) => ({ value: String(i), label }))} />
+              <Select name="waiting" label={t("Waiting on", "بانتظار")} none={t("Any", "الكل")} value={query.waiting} options={[{ value: "staff", label: t("The team", "الفريق") }, { value: "member", label: t("The member", "العضو") }]} />
               <label><span className="label">{t("Assignee ID", "معرف المسؤول")}</span><input name="assignee" defaultValue={query.assignee} inputMode="numeric" dir="ltr" className="field h-10" /></label>
               <button className="btn btn-main">{t("Apply", "تطبيق")}</button>
             </div>
@@ -60,8 +61,13 @@ export function Tickets({ guild, data, query }: { guild: string; data: Data; que
       </AnimatePresence>
       <Queue guild={guild} data={data} />
       <div className="mt-4 grid items-start gap-4 lg:grid-cols-2">
-        <Card title={t("Staff, last 30 days", "الطاقم خلال 30 يوما")} className={data.manage ? "lg:col-span-full" : "lg:col-span-full"}>
-          {data.stats.length === 0 ? <Empty>{t("No claimed tickets in this period.", "لا توجد تذاكر مستلمة في هذه الفترة.")}</Empty> : (
+        <Card
+          title={t("Performance", "الأداء")} className="lg:col-span-full"
+          action={data.manage && <a href={`/api/guilds/${guild}/tickets/export?days=${data.days}`} download className="btn btn-sm" aria-label={t("Export as a spreadsheet", "تصدير كجدول")}><Download aria-hidden className="size-4" />CSV</a>}
+        >
+          <HaloToggleGroup className="mb-6" value={String(data.days)} onValueChange={(days) => go({ days })} items={["7", "30", "90"].map((value) => ({ value, label: `${value} ${t("days", "يوما")}` }))} />
+          <Performance team={data.team} />
+          {data.stats.length === 0 ? <Empty>{t("Nobody handled a ticket in this period.", "لم يتول أحد تذكرة في هذه الفترة.")}</Empty> : (
             <Table head={[t("Member", "العضو"), t("Claimed", "المستلمة"), t("Closed", "المغلقة"), t("Rating", "التقييم"), t("First response", "أول رد")]}>
               {data.stats.map((s) => (
                 <tr key={s.user} className="tabular-nums">
@@ -76,6 +82,23 @@ export function Tickets({ guild, data, query }: { guild: string; data: Data; que
         {data.manage && <DeskTools guild={guild} data={data} />}
       </div>
     </>
+  );
+}
+
+function Performance({ team }: { team: Data["team"] }) {
+  const t = useT();
+  const time = (value: number | null) => (value === null ? "-" : duration(t, value));
+  const facts: [string, string, string?][] = [
+    [t("Opened", "المفتوحة"), String(team.opened), `${team.closed} ${t("closed", "مغلقة")}`],
+    [t("Reopened", "أعيد فتحها"), String(team.reopened)],
+    [t("First reply, typical", "أول رد، المعتاد"), time(team.response), team.response_slow === null ? undefined : `${t("9 in 10 under", "9 من 10 أقل من")} ${time(team.response_slow)}`],
+    [t("Time to close, typical", "مدة الإغلاق، المعتادة"), time(team.resolution)],
+    [t("Rating", "التقييم"), team.rating === null ? "-" : `${team.rating.toFixed(1)} / 5`, team.ratings ? `${team.ratings} ${t("ratings", "تقييما")} · ${Math.round((100 * team.satisfied) / team.ratings)}% ${t("satisfied", "راضون")}` : undefined],
+  ];
+  return (
+    <dl className="mb-5 grid grid-cols-2 gap-x-6 gap-y-5 border-b pb-5 sm:grid-cols-3 lg:grid-cols-5">
+      {facts.map(([label, value, note]) => <div key={label}><dt className="text-xs text-muted-foreground">{label}</dt><dd className="mt-1 text-xl font-medium tracking-tight tabular-nums">{value}{note && <small className="mt-0.5 block text-xs font-normal tracking-normal text-muted-foreground">{note}</small>}</dd></div>)}
+    </dl>
   );
 }
 
@@ -108,9 +131,9 @@ function Group({ guild, data, title, list }: { guild: string; data: Data; title:
               <li key={x.id}>
                 <Link href={`/guilds/${guild}/tickets/${x.id}`} className="grid grid-cols-[3rem_minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 rounded-xl px-3 py-2.5 text-sm transition-colors hover:bg-foreground/[0.05] @3xl:grid-cols-[3rem_minmax(0,1.2fr)_minmax(0,1fr)_7rem_7rem_minmax(0,1fr)_6rem]">
                   <span className="text-muted-foreground tabular-nums">#{x.number}</span>
-                  <Person id={x.opener} names={data.names} />
+                  <span className="flex items-center gap-2"><Person id={x.opener} names={data.names} />{x.tags.slice(0, 2).map((tag) => <Tag key={tag}>{tag}</Tag>)}</span>
                   <span dir="auto" className="hidden truncate @3xl:block">{type(x.type)}</span>
-                  <span><Status value={x.status} /></span>
+                  <span>{x.status === "open" ? <Waiting on={x.waiting} /> : <Status value={x.status} />}</span>
                   <span className="hidden @3xl:block"><Priority value={x.priority} /></span>
                   <span className="col-start-2 truncate text-muted-foreground @3xl:col-auto">
                     <span dir="auto" className="@3xl:hidden">{type(x.type)} · </span>

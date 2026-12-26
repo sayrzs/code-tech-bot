@@ -105,7 +105,7 @@ PORT=3000 HOSTNAME=127.0.0.1 node web/.next/standalone/server.js
 | `serve` | Bot and API in one process |
 | `bot`, `web` | Each on its own |
 | `migrate` | Applies database migrations (`bot`, `web` and `serve` also apply them at start) |
-| `register-guild` | Registers the 38 commands to `GUILD_ID`, reads them back and fails on any difference. Other commands are left alone |
+| `register-guild` | Registers the 38 commands and the "Open a ticket" message action to `GUILD_ID`, reads them back and fails on any difference. Other commands are left alone |
 | `check` | Read-only comparison of the registered commands |
 | `register-global` | Same as `register-guild`, for all servers |
 
@@ -168,6 +168,18 @@ Some interface components come from other libraries; each file names its source.
 Ticket types ask up to 5 questions and application forms up to 15, five to a page. A question is a long or short answer, one choice, several choices, or a file upload. In `/ticket-setup` they are typed one per line: `Platform | one: PC, Mobile`, `Proof | optional file`.
 
 Members apply from the button a form posts, or with `/apply`. Answers go to the review channel, where reviewer roles accept or deny. Accepting can give a role, which must be below the highest role of the manager who set it.
+
+## Tickets
+
+Each ticket type has its own tabs in the dashboard under Ticket panels:
+
+- Team: support roles, support hours and working days, and what a claim does. The rest of the team can keep replying, only read, or lose sight of the ticket. Server managers always keep access.
+- Closing: idle closing counts only the member's silence, never the team's. Closed channels can be deleted after a number of hours, and tickets can close when the member leaves.
+- Ratings: the member gets a closing message with rating and transcript buttons. Low ratings can be sent to a separate channel.
+
+Staff can move a ticket to another type, merge a duplicate by the same member, open one for a member, tag it, and ask the member to confirm it is solved. When an assignee loses the support role, their tickets return to the queue.
+
+Transcripts download as HTML, text or Markdown and never include staff notes. Copies of images are kept only if the type asks for it, up to 3 MB each and 6 MB per ticket. To mention support roles that are not mentionable, the bot needs Mention Everyone.
 
 ## Behaviour worth knowing
 

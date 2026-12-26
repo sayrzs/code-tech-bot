@@ -2,6 +2,7 @@ pub mod applications;
 pub mod community;
 pub mod desk;
 pub mod discord;
+pub mod flow;
 pub mod i18n;
 pub mod jobs;
 pub mod levels;
@@ -12,6 +13,7 @@ pub mod questions;
 pub mod render;
 pub mod settings;
 pub mod tickets;
+pub mod transcripts;
 
 pub use i18n::{Lang, Text};
 use serde_json::Value;

@@ -439,6 +439,7 @@ pub fn router(web: Web) -> Router {
         .route("/api/guilds", get(api::servers))
         .route("/api/guilds/{guild}", get(api::shell))
         .route("/api/guilds/{guild}/{section}", get(api::section))
+        .route("/api/guilds/{guild}/tickets/export", get(api::export))
         .route("/api/guilds/{guild}/tickets/{id}", get(api::ticket))
         .route(
             "/api/guilds/{guild}/tickets/{id}/transcript",

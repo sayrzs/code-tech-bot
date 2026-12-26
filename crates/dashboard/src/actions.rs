@@ -10,6 +10,7 @@ use axum::{
 use guild_shared::{
     Error,
     applications::FormInput,
+    flow::TypeOptions,
     invalid,
     moderation::{Kind, Sanction},
     protection::Windows,
@@ -122,7 +123,8 @@ pub async fn action(
     match name.as_str() {
         "ticket.claim" | "ticket.release" | "ticket.transfer" | "ticket.close"
         | "ticket.reopen" | "ticket.delete" | "ticket.add" | "ticket.remove" | "ticket.rename"
-        | "ticket.priority" | "ticket.note" | "ticket.reply" => {
+        | "ticket.priority" | "ticket.note" | "ticket.reply" | "ticket.ask" | "ticket.move"
+        | "ticket.merge" | "ticket.tags" => {
             let id = f.int("id")?;
             // The service checks the ticket's own team again against live roles.
             let ticket = app.ticket(g, id).await?;
@@ -157,6 +159,13 @@ pub async fn action(
                         .await?
                 }
                 "ticket.close" => app.close_ticket(g, id, Some(u), f.get("reason")).await?,
+                "ticket.ask" => {
+                    app.request_close(g, id, u, f.get("reason"), f.int("hours").unwrap_or(0))
+                        .await?
+                }
+                "ticket.move" => app.move_ticket(g, id, u, f.int("type")?).await?,
+                "ticket.merge" => app.merge_ticket(g, id, u, f.int("into")?).await?,
+                "ticket.tags" => app.set_tags(g, id, u, f.get("tags")).await?,
                 "ticket.reopen" => app.reopen_ticket(g, id, u).await?,
                 "ticket.add" => {
                     app.set_participant(g, id, u, snowflake(f.get("user"))?, true)
@@ -196,6 +205,30 @@ pub async fn action(
                     .unwrap_or(-1),
                 inactivity_hours: f.int("inactivity")? as i32,
                 retention_days: f.int("retention")? as i32,
+                options: TypeOptions {
+                    claim_mode: f.get("claim_mode").into(),
+                    welcome: f.get("welcome").into(),
+                    channel_name: f.get("channel_name").into(),
+                    ping: f.get("ping") == "on",
+                    hours_from: f.get("hours_from").into(),
+                    hours_to: f.get("hours_to").into(),
+                    utc_offset: f.int("utc_offset")? as i32,
+                    days: f
+                        .all("days")
+                        .iter()
+                        .filter_map(|d| d.parse().ok())
+                        .collect(),
+                    hours_strict: f.get("hours_strict") == "on",
+                    member_close: f.get("member_close") == "on",
+                    close_on_leave: f.get("close_on_leave") == "on",
+                    dm: f.get("dm") == "on",
+                    save_transcript: f.get("save_transcript") == "on",
+                    keep_images: f.get("keep_images") == "on",
+                    review_channel: optional(f.get("review_channel")).map(str::to_owned),
+                    low_rating: f.int("low_rating")? as i32,
+                    delete_hours: f.int("delete_hours")? as i32,
+                    anonymous: f.get("anonymous") == "on",
+                },
             };
             app.save_ticket_type(g, u, existing(&f)?, input).await?;
         }
@@ -214,6 +247,7 @@ pub async fn action(
                 color(f.get("accent"))?,
                 &types,
                 f.get("channel"),
+                f.get("buttons") == "on",
             )
             .await?;
         }
