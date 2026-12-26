@@ -177,7 +177,8 @@ impl Site {
 const PAGES: &[&str] = &[
     "",
     "/tickets",
-    "/tickets/panels",
+    "/overview",
+    "/panels",
     "/cases",
     "/reports",
     "/protection",
@@ -197,72 +198,59 @@ const PAGES: &[&str] = &[
 async fn login_is_bound_and_single_use(db: PgPool) {
     let site = site(db).await;
     let (callback, binding) = site.begin().await;
-    // Without the browser cookie the callback is refused.
-    assert_eq!(
-        site.send("GET", &callback, &[], String::new()).await.status,
-        400
-    );
     let forged = "/auth/discord/callback?code=1&state=forged";
-    assert_eq!(
-        site.send("GET", forged, &[("cookie", &binding)], String::new())
-            .await
-            .status,
-        400
-    );
-    // The failed attempt consumed the pending login, so the real one cannot be replayed afterwards.
-    assert_eq!(
-        site.send("GET", &callback, &[("cookie", &binding)], String::new())
-            .await
-            .status,
-        400
-    );
+    // No browser cookie, a forged state, then a replay: the failed attempt used up the login.
+    for (path, headers) in [
+        (callback.as_str(), &[][..]),
+        (forged, &[("cookie", binding.as_str())][..]),
+        (callback.as_str(), &[("cookie", binding.as_str())][..]),
+    ] {
+        let refused = site.send("GET", path, headers, String::new()).await;
+        assert_eq!(refused.location, "/?problem=signin", "{path}");
+        assert!(!refused.cookies.iter().any(|c| c.starts_with("sid=")));
+    }
 
     let (callback, binding) = site.begin().await;
-    assert_eq!(
-        site.send("GET", &callback, &[("cookie", &binding)], String::new())
-            .await
-            .status,
-        303
-    );
-    assert_eq!(
-        site.send("GET", &callback, &[("cookie", &binding)], String::new())
-            .await
-            .status,
-        400
-    );
+    let headers = [("cookie", binding.as_str())];
+    let done = site.send("GET", &callback, &headers, String::new()).await;
+    assert!(done.cookies.iter().any(|c| c.starts_with("sid=")));
+    let again = site.send("GET", &callback, &headers, String::new()).await;
+    assert_eq!(again.location, "/?problem=signin");
 }
 
 #[sqlx::test(migrations = "../shared/migrations")]
-async fn every_page_renders_and_is_guarded(db: PgPool) {
+async fn every_read_is_guarded(db: PgPool) {
     let site = site(db).await;
     let owner = site.login(OWNER).await;
     let member = site.login(MEMBER).await;
     let outsider = site.login(OUTSIDER).await;
     for page in PAGES {
-        let path = format!("/guilds/{GUILD}{page}");
+        let path = format!("/api/guilds/{GUILD}{page}");
         let reply = site.get(&owner, &path).await;
         assert_eq!(reply.status, 200, "{path}: {}", reply.body);
         for user in [&member, &outsider] {
             assert_eq!(site.get(user, &path).await.status, 403, "{path}");
         }
         assert_eq!(
-            site.get(&owner, &format!("/guilds/999{page}")).await.status,
+            site.get(&owner, &format!("/api/guilds/999{page}"))
+                .await
+                .status,
             403,
             "other guild {page}"
         );
         let anonymous = site.send("GET", &path, &[], String::new()).await;
-        assert_eq!(anonymous.status, 303, "{path}");
+        assert_eq!(anonymous.status, 401, "{path}");
     }
     let arabic = site
         .send(
             "GET",
-            &format!("/guilds/{GUILD}/general"),
+            &format!("/api/guilds/{GUILD}/general"),
             &[("cookie", &format!("{}; lang=ar", owner.cookie))],
             String::new(),
         )
         .await;
-    assert!(arabic.body.contains("dir=\"rtl\""));
-    assert_eq!(site.get(&owner, "/guilds").await.status, 200);
+    assert!(arabic.body.contains("لغة البوت"));
+    assert_eq!(site.get(&owner, "/api/guilds").await.status, 200);
 }
 
 #[sqlx::test(migrations = "../shared/migrations")]
@@ -279,19 +267,13 @@ async fn delegated_staff_see_only_their_queues(db: PgPool) {
     let agent = site.login(AGENT).await;
     let moderator = site.login(MODERATOR).await;
     let status = async |user: &User, page: &str| {
-        site.get(user, &format!("/guilds/{GUILD}{page}"))
+        site.get(user, &format!("/api/guilds/{GUILD}{page}"))
             .await
             .status
     };
     assert_eq!(status(&agent, "/tickets").await, 200);
     assert_eq!(status(&agent, &format!("/tickets/{ticket}")).await, 200);
-    for page in [
-        "/cases",
-        "/reports",
-        "/protection",
-        "/general",
-        "/tickets/panels",
-    ] {
+    for page in ["/cases", "/reports", "/protection", "/general", "/panels"] {
         assert_eq!(status(&agent, page).await, 403, "{page}");
     }
     assert_eq!(status(&moderator, "/cases").await, 200);
@@ -302,7 +284,7 @@ async fn delegated_staff_see_only_their_queues(db: PgPool) {
     let denied = site
         .post(
             &moderator,
-            &format!("/guilds/{GUILD}/actions/ticket.claim"),
+            &format!("/api/guilds/{GUILD}/actions/ticket.claim"),
             &[("id", &ticket.to_string())],
         )
         .await;
@@ -310,7 +292,7 @@ async fn delegated_staff_see_only_their_queues(db: PgPool) {
     let denied = site
         .post(
             &agent,
-            &format!("/guilds/{GUILD}/settings/general"),
+            &format!("/api/guilds/{GUILD}/settings/general"),
             &[("language", "ar"), ("revision", "0")],
         )
         .await;
@@ -318,7 +300,7 @@ async fn delegated_staff_see_only_their_queues(db: PgPool) {
     let claimed = site
         .post(
             &agent,
-            &format!("/guilds/{GUILD}/actions/ticket.claim"),
+            &format!("/api/guilds/{GUILD}/actions/ticket.claim"),
             &[("id", &ticket.to_string())],
         )
         .await;
@@ -338,7 +320,7 @@ async fn delegated_staff_see_only_their_queues(db: PgPool) {
 async fn writes_need_token_origin_and_current_revision(db: PgPool) {
     let site = site(db).await;
     let owner = site.login(OWNER).await;
-    let path = format!("/guilds/{GUILD}/settings/general");
+    let path = format!("/api/guilds/{GUILD}/settings/general");
     let fields = [("language", "ar"), ("revision", "0")];
     let forged = User {
         cookie: owner.cookie.clone(),
@@ -379,7 +361,9 @@ async fn writes_need_token_origin_and_current_revision(db: PgPool) {
         )
         .await
         .unwrap();
-    let page = site.get(&owner, &format!("/guilds/{GUILD}/general")).await;
+    let page = site
+        .get(&owner, &format!("/api/guilds/{GUILD}/general"))
+        .await;
     assert!(page.body.contains("From the bot"));
     let history = site
         .get(&owner, &format!("/api/guilds/{GUILD}/history"))
@@ -394,14 +378,16 @@ async fn transcripts_and_appeals_stay_private(db: PgPool) {
     let owner = site.login(OWNER).await;
     let member = site.login(MEMBER).await;
     let page = site
-        .get(&owner, &format!("/guilds/{GUILD}/tickets/{ticket}"))
+        .get(&owner, &format!("/api/guilds/{GUILD}/tickets/{ticket}"))
         .await;
-    assert!(page.body.contains("&lt;script&gt;") && !page.body.contains("<script>alert"));
-    let path = format!("/guilds/{GUILD}/tickets/{ticket}/transcript");
+    // Raw text in JSON; the page escapes it when it renders.
+    let page: serde_json::Value = serde_json::from_str(&page.body).unwrap();
+    assert_eq!(page["answers"][0][1], "<script>alert(1)</script>");
+    let path = format!("/api/guilds/{GUILD}/tickets/{ticket}/transcript");
     assert_eq!(site.get(&member, &path).await.status, 403);
     assert_eq!(site.get(&owner, &path).await.status, 200);
     assert_eq!(
-        site.get(&owner, &format!("/guilds/{GUILD}/tickets/999"))
+        site.get(&owner, &format!("/api/guilds/{GUILD}/tickets/999"))
             .await
             .status,
         404
@@ -410,7 +396,7 @@ async fn transcripts_and_appeals_stay_private(db: PgPool) {
     let case = site
         .post(
             &owner,
-            &format!("/guilds/{GUILD}/actions/case.create"),
+            &format!("/api/guilds/{GUILD}/actions/case.create"),
             &[
                 ("kind", "ban"),
                 ("target", MEMBER),
@@ -423,13 +409,13 @@ async fn transcripts_and_appeals_stay_private(db: PgPool) {
     assert_eq!(case.status, 200, "{}", case.body);
     let reference = site.app.case(GUILD, 1).await.unwrap().public_ref;
     let form = site
-        .get(&member, &format!("/appeals?ref={reference}"))
+        .get(&member, &format!("/api/appeals?ref={reference}"))
         .await;
     assert_eq!(form.status, 200);
     let sent = site
         .post(
             &member,
-            "/appeals",
+            "/api/appeals",
             &[
                 ("reference", &reference),
                 ("statement", "I would like a second look."),
@@ -450,12 +436,12 @@ async fn transcripts_and_appeals_stay_private(db: PgPool) {
         )
         .await
         .unwrap();
-    let mine = site.get(&member, "/appeals").await;
+    let mine = site.get(&member, "/api/appeals").await;
     assert!(mine.body.contains("We are looking") && !mine.body.contains("secret staff note"));
 
     let out = site.post(&member, "/logout", &[]).await;
     assert_eq!(out.status, 303);
-    assert_eq!(site.get(&member, "/guilds").await.status, 303);
+    assert_eq!(site.get(&member, "/api/guilds").await.status, 401);
 }
 
 #[sqlx::test(migrations = "../shared/migrations")]
@@ -503,7 +489,7 @@ async fn a_save_reaches_a_separate_bot_process(db: PgPool) {
 async fn uploads_are_checked_and_writes_are_limited(db: PgPool) {
     let site = site(db).await;
     let owner = site.login(OWNER).await;
-    let path = format!("/guilds/{GUILD}/background");
+    let path = format!("/api/guilds/{GUILD}/background");
     let upload = async |token: &str, file: &str| {
         let body = format!(
             "--x\r\nContent-Disposition: form-data; name=\"csrf\"\r\n\r\n{token}\r\n--x\r\nContent-Disposition: form-data; name=\"image\"; filename=\"a.png\"\r\n\r\n{file}\r\n--x--\r\n"
@@ -523,7 +509,11 @@ async fn uploads_are_checked_and_writes_are_limited(db: PgPool) {
     for _ in 0..61 {
         let stale = [("language", "en"), ("revision", "9")];
         last = site
-            .post(&owner, &format!("/guilds/{GUILD}/settings/general"), &stale)
+            .post(
+                &owner,
+                &format!("/api/guilds/{GUILD}/settings/general"),
+                &stale,
+            )
             .await
             .status;
     }
@@ -531,23 +521,23 @@ async fn uploads_are_checked_and_writes_are_limited(db: PgPool) {
 }
 
 #[sqlx::test(migrations = "../shared/migrations")]
-async fn landing_status_and_ticket_desk(db: PgPool) {
+async fn site_health_and_ticket_desk(db: PgPool) {
     let site = site(db).await;
-    let anonymous = site.send("GET", "/", &[], String::new()).await;
+    let anonymous = site.send("GET", "/api/site", &[], String::new()).await;
     assert_eq!(anonymous.status, 200);
-    assert!(anonymous.body.contains("Guild Desk") && anonymous.body.contains("Bot offline"));
+    assert!(anonymous.body.contains("Guild Desk") && anonymous.body.contains(r#""online":false"#));
     sqlx::query("INSERT INTO bot_status VALUES (1,2,0,$1)")
         .bind(guild_shared::now())
         .execute(&site.app.db)
         .await
         .unwrap();
-    let status = site.send("GET", "/status", &[], String::new()).await;
-    assert!(status.body.contains("Bot online") && status.body.contains("Shards 2"));
+    let status = site.send("GET", "/api/site", &[], String::new()).await;
+    assert!(status.body.contains(r#""online":true"#) && status.body.contains(r#""shards":2"#));
 
     let ticket = site.ticket().await;
     let agent = site.login(AGENT).await;
     let owner = site.login(OWNER).await;
-    let act = |name: &str| format!("/guilds/{GUILD}/actions/{name}");
+    let act = |name: &str| format!("/api/guilds/{GUILD}/actions/{name}");
     let id = ticket.to_string();
     for (name, extra) in [
         ("ticket.priority", ("priority", "3")),
@@ -596,11 +586,11 @@ async fn landing_status_and_ticket_desk(db: PgPool) {
     );
 
     let page = site
-        .get(&agent, &format!("/guilds/{GUILD}/tickets/{ticket}"))
+        .get(&agent, &format!("/api/guilds/{GUILD}/tickets/{ticket}"))
         .await;
     for expected in [
-        "Urgent",
-        "check &lt;b&gt;logs",
+        r#""priority":3"#,
+        "check <b>logs",
         "On it",
         "priority set to urgent",
         "greet",
@@ -608,13 +598,13 @@ async fn landing_status_and_ticket_desk(db: PgPool) {
         assert!(page.body.contains(expected), "{expected}");
     }
     let queue = site
-        .get(&owner, &format!("/guilds/{GUILD}/tickets?priority=3"))
+        .get(&owner, &format!("/api/guilds/{GUILD}/tickets?priority=3"))
         .await;
     assert!(
-        queue.body.contains("repeated spam") && queue.body.contains(&format!("tickets/{ticket}\""))
+        queue.body.contains("repeated spam") && queue.body.contains(&format!(r#""id":{ticket},"#))
     );
     let none = site
-        .get(&owner, &format!("/guilds/{GUILD}/tickets?priority=0"))
+        .get(&owner, &format!("/api/guilds/{GUILD}/tickets?priority=0"))
         .await;
-    assert!(none.body.contains("No tickets match."));
+    assert!(none.body.contains(r#""list":[]"#));
 }

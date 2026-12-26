@@ -4,8 +4,8 @@ use axum::{
     Json,
     body::Bytes,
     extract::{Multipart, Path, State},
-    http::{HeaderMap, StatusCode, header},
-    response::{IntoResponse, Redirect, Response},
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
 };
 use cordforge::Value;
 use guild_shared::{
@@ -16,23 +16,6 @@ use guild_shared::{
     snowflake,
     tickets::TypeInput,
 };
-
-/// The page that hosts each settings module.
-pub(crate) fn page_of(module: &str) -> (&'static str, Need) {
-    match module {
-        "tickets" => ("tickets/panels", Need::Manage),
-        "moderation" | "guide" | "general" => ("general", Need::Manage),
-        "logging" => ("logging", Need::Manage),
-        "protection" => ("protection", Need::Manage),
-        "welcome" => ("welcome", Need::Manage),
-        "roles" => ("roles", Need::Manage),
-        "verification" => ("verification", Need::Manage),
-        "levels" => ("levels", Need::Manage),
-        "suggestions" => ("suggestions", Need::Manage),
-        "giveaways" => ("giveaways", Need::Manage),
-        _ => ("", Need::Manage),
-    }
-}
 
 async fn authorize(
     web: &Web,
@@ -49,19 +32,9 @@ async fn authorize(
     Ok((session.user_id, access))
 }
 
-/// Scripts get JSON and stay on the page; plain form posts are redirected.
-fn success(web: &Web, headers: &HeaderMap, to: &str) -> Response {
-    let lang = language(headers);
-    let message = lang.t("Saved.", "تم الحفظ.");
-    if headers.get("x-requested-with").is_some() {
-        Json(serde_json::json!({"ok": message, "redirect": to})).into_response()
-    } else {
-        (
-            [(header::SET_COOKIE, web.set_cookie("flash", "saved", 30))],
-            Redirect::to(to),
-        )
-            .into_response()
-    }
+fn success(headers: &HeaderMap) -> Response {
+    let message = language(headers).t("Saved.", "تم الحفظ.");
+    Json(serde_json::json!({"ok": message})).into_response()
 }
 
 pub async fn settings(
@@ -72,8 +45,7 @@ pub async fn settings(
 ) -> Result<Response, Reject> {
     let fields = Fields::parse(&body);
     let spec = module(&key)?;
-    let (page, need) = page_of(&key);
-    let (user, _) = authorize(&web, &headers, &fields, &guild, need).await?;
+    let (user, _) = authorize(&web, &headers, &fields, &guild, Need::Manage).await?;
     let mut patch = serde_json::Map::new();
     for field in spec.fields {
         patch.insert(
@@ -85,7 +57,7 @@ pub async fn settings(
     web.app
         .save_settings(&guild, &key, patch, revision, &user)
         .await?;
-    Ok(success(&web, &headers, &format!("/guilds/{guild}/{page}")))
+    Ok(success(&headers))
 }
 
 fn optional(value: &str) -> Option<&str> {
@@ -123,26 +95,25 @@ pub async fn action(
     body: Bytes,
 ) -> Result<Response, Reject> {
     let f = Fields::parse(&body);
-    let (need, page) = match name.split('.').next().unwrap_or_default() {
-        "ticket" => (Need::Support, "tickets"),
-        "reply" | "block" => (Need::Manage, "tickets"),
-        "type" | "panel" => (Need::Manage, "tickets/panels"),
-        "case" => (Need::Moderate, "cases"),
-        "report" | "appeal" => (Need::Moderate, "reports"),
-        "automod" => (Need::Manage, "automod"),
-        "protection" => (Need::Manage, "protection"),
-        "welcome" => (Need::Manage, "welcome"),
-        "rolepanel" => (Need::Manage, "roles"),
-        "verification" => (Need::Manage, "verification"),
-        "reward" | "badge" => (Need::Manage, "levels"),
-        "giveaway" => (Need::Manage, "giveaways"),
-        "suggestion" => (Need::Manage, "suggestions"),
+    let need = match name.split('.').next().unwrap_or_default() {
+        "ticket" => Need::Support,
+        "reply" | "block" => Need::Manage,
+        "type" | "panel" => Need::Manage,
+        "case" => Need::Moderate,
+        "report" | "appeal" => Need::Moderate,
+        "automod" => Need::Manage,
+        "protection" => Need::Manage,
+        "welcome" => Need::Manage,
+        "rolepanel" => Need::Manage,
+        "verification" => Need::Manage,
+        "reward" | "badge" => Need::Manage,
+        "giveaway" => Need::Manage,
+        "suggestion" => Need::Manage,
         _ => return Err(Reject::status(StatusCode::NOT_FOUND)),
     };
     let (user, access) = authorize(&web, &headers, &f, &guild, need).await?;
     let app = &web.app;
     let (g, u) = (guild.as_str(), user.as_str());
-    let mut back = format!("/guilds/{guild}/{page}");
     match name.as_str() {
         "ticket.claim" | "ticket.release" | "ticket.transfer" | "ticket.close"
         | "ticket.reopen" | "ticket.delete" | "ticket.add" | "ticket.remove" | "ticket.rename"
@@ -153,7 +124,6 @@ pub async fn action(
             if !access.manage && !access.ticket_types.contains(&ticket.type_id) {
                 return Err(Reject::status(StatusCode::FORBIDDEN));
             }
-            back = format!("/guilds/{guild}/tickets/{id}");
             match name.as_str() {
                 "ticket.claim" => app.claim_ticket(g, id, u).await?,
                 "ticket.priority" => {
@@ -401,7 +371,7 @@ pub async fn action(
         }
         _ => return Err(Reject::status(StatusCode::NOT_FOUND)),
     }
-    Ok(success(&web, &headers, &back))
+    Ok(success(&headers))
 }
 
 pub async fn background(
@@ -431,7 +401,7 @@ pub async fn background(
     )
     .await?;
     web.app.set_background(&guild, &user, file).await?;
-    Ok(success(&web, &headers, &format!("/guilds/{guild}/levels")))
+    Ok(success(&headers))
 }
 
 pub async fn appeal(
@@ -449,7 +419,7 @@ pub async fn appeal(
             fields.get("statement"),
         )
         .await?;
-    Ok(success(&web, &headers, "/appeals"))
+    Ok(success(&headers))
 }
 
 async fn reader(web: &Web, headers: &HeaderMap, guild: &str) -> Result<(), Reject> {
@@ -510,22 +480,4 @@ pub async fn put_guide(
         .save_settings(&guild, "guide", patch, revision, &user)
         .await?;
     Ok(Json(serde_json::json!({"revision": revision})))
-}
-
-pub async fn history(
-    State(web): State<Web>,
-    Path(guild): Path<String>,
-    headers: HeaderMap,
-) -> Result<Json<Value>, Reject> {
-    reader(&web, &headers, &guild).await?;
-    let rows: Vec<(String, i32, String, Value, Value, i64)> = sqlx::query_as(
-        "SELECT module, revision, actor_id, before, after, at FROM config_history WHERE guild_id=$1 ORDER BY id DESC LIMIT 100",
-    )
-    .bind(&guild)
-    .fetch_all(&web.app.db)
-    .await
-    .map_err(Error::from)?;
-    Ok(Json(rows.into_iter().map(|(module, revision, actor, before, after, at)| {
-        serde_json::json!({"module": module, "revision": revision, "actor": actor, "before": before, "after": after, "at": at})
-    }).collect()))
 }

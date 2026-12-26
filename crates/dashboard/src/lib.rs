@@ -1,18 +1,18 @@
-//! The web dashboard: server-rendered pages over the same services the bot uses.
+//! The dashboard API: sign-in, JSON reads and checked writes over the services the bot uses.
+//! The pages themselves are the Next.js app in `web/`, which forwards here.
 pub mod actions;
+mod api;
 pub mod auth;
-mod pages;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
-pub mod views;
 
 use auth::{Finish, Provider, Sealer, Session};
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, Path, Request, State},
+    extract::{DefaultBodyLimit, Request, State},
     http::{HeaderMap, HeaderValue, Method, StatusCode, header},
     middleware::{self, Next},
-    response::{Html, IntoResponse, Redirect, Response},
+    response::{IntoResponse, Redirect, Response},
     routing::{get, post},
 };
 use guild_shared::{App, Error, Lang, moderation::is_moderator, perms, tickets::is_staff};
@@ -75,7 +75,7 @@ pub enum Need {
     Support,
 }
 
-/// A failed request, rendered as a page or as JSON depending on who asked.
+/// A failed request, answered as JSON in the reader's language.
 #[derive(Debug)]
 pub struct Reject {
     pub status: StatusCode,
@@ -349,11 +349,12 @@ impl Web {
 
 async fn headers_and_errors(State(web): State<Web>, request: Request, next: Next) -> Response {
     let lang = language(request.headers());
-    let wants_json = request
-        .headers()
-        .get("x-requested-with")
-        .is_some_and(|v| v == "fetch");
-    let is_read = request.method() == Method::GET;
+    let navigation = request.method() == Method::GET
+        && request
+            .headers()
+            .get(header::ACCEPT)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.contains("text/html"));
     let path = request.uri().path().to_owned();
     if path.starts_with("/auth/") {
         let ip = request
@@ -367,27 +368,19 @@ async fn headers_and_errors(State(web): State<Web>, request: Request, next: Next
     let mut response = next.run(request).await;
     if let Some(reject) = response.extensions().get::<Arc<Reject>>().cloned() {
         let status = reject.status;
-        response = if wants_json {
-            (
-                status,
-                Json(serde_json::json!({"error": reject.message(lang)})),
-            )
-                .into_response()
-        } else if status == StatusCode::UNAUTHORIZED && is_read {
-            let next: String = form_urlencoded::byte_serialize(path.as_bytes()).collect();
-            Redirect::to(&format!("/?next={next}")).into_response()
+        response = if path.starts_with("/auth/") {
+            Redirect::to("/?problem=signin").into_response()
+        } else if status == StatusCode::UNAUTHORIZED && navigation {
+            Redirect::to("/?problem=session").into_response()
         } else {
-            (
-                status,
-                Html(views::error_page(lang, &reject.message(lang)).into_string()),
-            )
-                .into_response()
+            let body = serde_json::json!({"error": reject.message(lang)});
+            (status, Json(body)).into_response()
         };
     }
     let fixed = [
         (
             header::CONTENT_SECURITY_POLICY,
-            "default-src 'self'; img-src 'self' https://cdn.discordapp.com data:; object-src 'none'; base-uri 'none'; form-action 'self' https://discord.com; frame-ancestors 'none'",
+            "default-src 'none'; frame-ancestors 'none'",
         ),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         (header::REFERRER_POLICY, "same-origin"),
@@ -396,41 +389,8 @@ async fn headers_and_errors(State(web): State<Web>, request: Request, next: Next
     for (name, value) in fixed {
         headers.insert(name, HeaderValue::from_static(value));
     }
-    if !path.starts_with("/static/") {
-        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    }
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response
-}
-
-async fn asset(Path(name): Path<String>) -> Response {
-    macro_rules! files {
-        ($($name:literal => $kind:literal),+) => {
-            match name.as_str() {
-                $($name => Some(($kind, &include_bytes!(concat!("../static/", $name))[..])),)+
-                _ => None,
-            }
-        };
-    }
-    let found = files!(
-        "style.css" => "text/css; charset=utf-8",
-        "app.js" => "text/javascript; charset=utf-8",
-        "icons.svg" => "image/svg+xml",
-        "fonts/plex-400.woff2" => "font/woff2",
-        "fonts/plex-600.woff2" => "font/woff2",
-        "fonts/plex-arabic-400.woff2" => "font/woff2",
-        "fonts/plex-arabic-600.woff2" => "font/woff2"
-    );
-    match found {
-        Some((kind, data)) => (
-            [
-                (header::CONTENT_TYPE, kind),
-                (header::CACHE_CONTROL, "public, max-age=3600"),
-            ],
-            data,
-        )
-            .into_response(),
-        None => StatusCode::NOT_FOUND.into_response(),
-    }
 }
 
 async fn ready(State(web): State<Web>) -> StatusCode {
@@ -442,38 +402,40 @@ async fn ready(State(web): State<Web>) -> StatusCode {
 
 pub fn router(web: Web) -> Router {
     Router::new()
-        .route("/", get(pages::home))
-        .route("/status", get(pages::status))
-        .route("/lang/{code}", get(pages::set_language))
+        .route("/lang/{code}", get(api::set_language))
         .route("/auth/discord", get(auth::login))
         .route("/auth/discord/callback", get(auth::callback))
         .route("/logout", post(auth::logout))
-        .route("/guilds", get(pages::servers))
-        .route("/guilds/{guild}", get(pages::overview))
-        .route("/guilds/{guild}/{page}", get(pages::page))
-        .route("/guilds/{guild}/tickets/panels", get(pages::panels))
-        .route("/guilds/{guild}/tickets/{id}", get(pages::ticket))
+        .route("/api/site", get(api::site))
+        .route("/api/appeals", get(api::appeals).post(actions::appeal))
+        .route("/api/guilds", get(api::servers))
+        .route("/api/guilds/{guild}", get(api::shell))
+        .route("/api/guilds/{guild}/{section}", get(api::section))
+        .route("/api/guilds/{guild}/tickets/{id}", get(api::ticket))
         .route(
-            "/guilds/{guild}/tickets/{id}/transcript",
-            get(pages::transcript),
+            "/api/guilds/{guild}/tickets/{id}/transcript",
+            get(api::transcript),
         )
         .route(
-            "/guilds/{guild}/levels/preview.png",
-            get(pages::card_preview),
+            "/api/guilds/{guild}/levels/preview.png",
+            get(api::card_preview),
         )
-        .route("/guilds/{guild}/settings/{module}", post(actions::settings))
-        .route("/guilds/{guild}/actions/{action}", post(actions::action))
         .route(
-            "/guilds/{guild}/background",
+            "/api/guilds/{guild}/settings/{module}",
+            post(actions::settings),
+        )
+        .route(
+            "/api/guilds/{guild}/actions/{action}",
+            post(actions::action),
+        )
+        .route(
+            "/api/guilds/{guild}/background",
             post(actions::background).layer(DefaultBodyLimit::max(1_200_000)),
         )
-        .route("/appeals", get(pages::appeals).post(actions::appeal))
         .route(
             "/api/guilds/{guild}/guide",
             get(actions::get_guide).put(actions::put_guide),
         )
-        .route("/api/guilds/{guild}/history", get(actions::history))
-        .route("/static/{*name}", get(asset))
         .route("/healthz", get(|| async { StatusCode::OK }))
         .route("/readyz", get(ready))
         .fallback(|| async { Reject::status(StatusCode::NOT_FOUND) })

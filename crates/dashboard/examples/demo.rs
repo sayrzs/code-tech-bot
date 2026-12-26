@@ -16,8 +16,10 @@ use std::{net::SocketAddr, sync::Arc};
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let db = connect(&std::env::var("DATABASE_URL")?).await?;
     migrate(&db).await?;
+    // The address the browser uses: the Next.js app in front of this server.
+    let origin = std::env::var("DASHBOARD_URL").unwrap_or_else(|_| "http://127.0.0.1:3000".into());
     let fake = Arc::new(Fake::default());
-    let app = App::new(db.clone(), fake, None, "http://127.0.0.1:8087");
+    let app = App::new(db.clone(), fake, None, &origin);
     seed(&app).await?;
     let web = Web::new(
         app,
@@ -25,7 +27,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         "demo only secret, not for deployment",
         "9",
     );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:8087").await?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:8080").await?;
     axum::serve(
         listener,
         router(web).into_make_service_with_connect_info::<SocketAddr>(),
