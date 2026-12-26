@@ -2,9 +2,11 @@
 
 A multipurpose Discord bot and web dashboard written in Rust on [Cordforge](https://github.com/sayrzs/discord-library): tickets, moderation, protection, community tools and levels, in English and Arabic.
 
-One binary, `guild-desk`, runs both. PostgreSQL holds all state; Redis is optional and shares rate limits and cooldowns between processes.
+Two programs: `guild-desk` (Rust) runs the bot and the API, and `web` (Next.js, React, TypeScript) serves the site and dashboard in front of it. PostgreSQL holds all state; Redis is optional and shares rate limits and cooldowns between processes.
 
-![Overview](docs/screenshots/overview.png)
+![Landing page](docs/screenshots/landing.png)
+
+![Ticket](docs/screenshots/ticket-detail.png)
 
 Screenshots show the demo server with sample data. More are in [docs/screenshots](docs/screenshots).
 
@@ -42,7 +44,8 @@ set -a; . ./.env; set +a
 | `DATABASE_URL` | PostgreSQL connection string |
 | `REDIS_URL` | Optional |
 | `SESSION_SECRET` | At least 32 random characters (`openssl rand -hex 32`). Changing it signs everyone out |
-| `HOST`, `PORT` | Listen address, default `127.0.0.1:8080` |
+| `HOST`, `PORT` | Listen address of `guild-desk`, default `127.0.0.1:8080`. Keep it private; the site forwards to it |
+| `API_URL` | Where the site finds `guild-desk`, default `http://127.0.0.1:8080` |
 | `RUST_LOG` | Log filter, default `info` |
 | `SHARD_COUNT`, `SHARD_IDS` | Leave empty for automatic sharding. To split across processes, give the total and this process's IDs (`0,1`) |
 
@@ -51,14 +54,14 @@ set -a; . ./.env; set +a
 Build once; do not compile on the server at each start.
 
 ```bash
-(cd crates/dashboard && npm ci && npm run build)
+(cd web && npm ci && npm run build)
 ```
 
 ```bash
 cargo build --release --locked -p guild-dashboard
 ```
 
-The result, `target/release/guild-desk`, includes the dashboard assets and migrations.
+`target/release/guild-desk` includes the migrations. The site is `web/.next/standalone`, which needs only Node.js to run.
 
 ## Run
 
@@ -74,9 +77,15 @@ The result, `target/release/guild-desk`, includes the dashboard assets and migra
 ./target/release/guild-desk serve
 ```
 
+Then the site, on port 3000:
+
+```bash
+PORT=3000 HOSTNAME=127.0.0.1 node web/.next/standalone/server.js
+```
+
 | Command | Does |
 | --- | --- |
-| `serve` | Bot and dashboard in one process |
+| `serve` | Bot and API in one process |
 | `bot`, `web` | Each on its own |
 | `migrate` | Applies database migrations (`bot`, `web` and `serve` also apply them at start) |
 | `register-guild` | Registers the 37 commands to `GUILD_ID`, reads them back and fails on any difference. Other commands are left alone |
@@ -85,7 +94,7 @@ The result, `target/release/guild-desk`, includes the dashboard assets and migra
 
 Starting the bot never changes registered commands.
 
-Serve the dashboard behind a TLS reverse proxy. `/healthz` and `/readyz` are for health checks. Stop with `SIGTERM`; work in flight gets 15 seconds.
+Put a TLS reverse proxy in front of port 3000 and set `DASHBOARD_URL` to its public address. `/healthz` and `/readyz` on port 8080 are for health checks. Stop with `SIGTERM`; work in flight gets 15 seconds.
 
 ## Upgrade and rollback
 
@@ -102,10 +111,6 @@ Migrations only go forward. To roll back a release that added one, stop the serv
 Tests need a PostgreSQL user that may create databases. The Redis test is skipped when `REDIS_URL` is unset.
 
 ```bash
-(cd crates/dashboard && npm ci && npm run build)
-```
-
-```bash
 DATABASE_URL=postgres://user:pass@localhost/db REDIS_URL=redis://127.0.0.1:6379 cargo test --workspace --all-features
 ```
 
@@ -113,7 +118,7 @@ DATABASE_URL=postgres://user:pass@localhost/db REDIS_URL=redis://127.0.0.1:6379 
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 ```
 
-The demo server runs the dashboard on sample data with a stand-in Discord, on `127.0.0.1:8087`. It lets anyone sign in, so never deploy it. Give it an empty database.
+The demo server answers the API on `127.0.0.1:8080` with sample data and a stand-in Discord; start the site as above and open `http://127.0.0.1:3000`. It lets anyone sign in, so never deploy it. Give it an empty database.
 
 ```bash
 DATABASE_URL=postgres://user:pass@localhost/demo cargo run -p guild-dashboard --features test-support --example demo
@@ -123,11 +128,14 @@ DATABASE_URL=postgres://user:pass@localhost/demo cargo run -p guild-dashboard --
 | --- | --- |
 | `crates/shared` | Services, permissions, settings, migrations, rank cards |
 | `crates/bot` | Commands, interactions, Gateway events, registration |
-| `crates/dashboard` | Web app, TypeScript, styles and the launcher |
+| `crates/dashboard` | Sign-in, API, checked writes and the launcher |
+| `web` | Landing page, status page and dashboard |
 
 ## Website
 
-`/` is a public landing page and `/status` shows whether the dashboard, database and bot are working, from the bot's last heartbeat. Both use the bot's Discord name (read at startup, "Guild Desk" if that fails). Page and card transitions use the browser's View Transitions support; browsers without it, and people who ask for reduced motion, get an instant swap.
+`/` is the landing page and `/status` shows whether the dashboard, database and bot are working, from the bot's last heartbeat. Both use the bot's Discord name (read at startup, "Guild Desk" if that fails). The site holds no data and no secrets: it forwards `/api`, `/auth`, `/lang` and `/logout` to `guild-desk`, which checks every request. People who ask for reduced motion get still pages.
+
+Some interface components come from other libraries; each file names its source. `halo-toggle-group` (cult-ui), `status-tag` and `floating-label` (interior.dev) are used directly. The speed dial (lab.xevrion.dev), tooltip (boringui.dev), app shell and pricing cards (odysseyui.com), grouped ticket list (brunodelorence.com) and standing product window (nuxus.dev) are written here after theirs.
 
 ## Ticket desk
 
