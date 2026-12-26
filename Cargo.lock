@@ -922,6 +922,7 @@ dependencies = [
  "resvg",
  "serde",
  "serde_json",
+ "sha2",
  "sqlx",
  "thiserror",
  "tidewire",

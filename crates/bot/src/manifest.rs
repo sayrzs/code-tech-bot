@@ -116,6 +116,17 @@ fn commands() -> Vec<Command> {
                     "Set the tags of this ticket",
                     vec![req(Str, "tags", "Tags, separated by commas")],
                 ),
+                sub(
+                    "duty",
+                    "Take new tickets automatically, or stop",
+                    vec![req(Boolean, "on", "Whether you take new tickets")],
+                ),
+                sub(
+                    "share",
+                    "Make a public link to the transcript",
+                    vec![arg(Integer, "days", "Days the link works, 1 to 30")],
+                ),
+                sub("unshare", "Turn off public links to this ticket", vec![]),
                 sub("reopen", "Reopen this ticket", vec![]),
                 sub("transcript", "Get the transcript", vec![]),
                 sub("delete", "Delete this ticket channel", vec![]),
@@ -584,6 +595,23 @@ const ARABIC: &[(&str, &str)] = &[
     ),
     ("Number of the ticket to keep", "رقم التذكرة التي ستبقى"),
     ("Set the tags of this ticket", "تحديد وسوم التذكرة"),
+    (
+        "Take new tickets automatically, or stop",
+        "استقبال التذاكر الجديدة تلقائيا أو التوقف",
+    ),
+    ("Whether you take new tickets", "هل تستقبل التذاكر الجديدة"),
+    (
+        "Make a public link to the transcript",
+        "إنشاء رابط عام لنسخة المحادثة",
+    ),
+    (
+        "Days the link works, 1 to 30",
+        "أيام عمل الرابط، من 1 إلى 30",
+    ),
+    (
+        "Turn off public links to this ticket",
+        "إيقاف الروابط العامة لهذه التذكرة",
+    ),
     ("Tags, separated by commas", "الوسوم مفصولة بفواصل"),
     ("Look up a moderation case", "البحث عن قضية إشراف"),
     ("Privately report a member", "الإبلاغ عن عضو بسرية"),

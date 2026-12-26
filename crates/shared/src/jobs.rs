@@ -101,6 +101,7 @@ impl App {
         self.sweep_inactive_tickets().await?;
         for sql in [
             "DELETE FROM transcripts WHERE expires_at < $1",
+            "DELETE FROM transcript_links WHERE expires_at < $1",
             "DELETE FROM sessions WHERE expires_at < $1",
             "DELETE FROM confirmations WHERE expires_at < $1",
             "DELETE FROM processed WHERE at < $1 - 7 * 86400",

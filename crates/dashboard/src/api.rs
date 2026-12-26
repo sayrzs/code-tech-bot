@@ -463,6 +463,7 @@ async fn tickets(p: &Page, query: &Search) -> Result<Value, Reject> {
         manages: p.access.manage,
     };
     let days = period(query);
+    let duty = app.on_duty(&p.guild).await?;
     let list = app.ticket_queue(&p.guild, &types, &filter).await?;
     let stats = app.staff_stats(&p.guild, &types, days).await?;
     let team = app.team_stats(&p.guild, &types, days).await?;
@@ -480,6 +481,7 @@ async fn tickets(p: &Page, query: &Search) -> Result<Value, Reject> {
                 .flat_map(|t| [t.opener_id.as_str(), t.claimed_by.as_deref().unwrap_or("")])
                 .chain(stats.iter().map(|s| s.user_id.as_str()))
                 .chain(blocks.iter().map(|b| b.user_id.as_str()))
+                .chain(duty.iter().map(String::as_str))
                 .collect(),
         )
         .await;
@@ -498,7 +500,7 @@ async fn tickets(p: &Page, query: &Search) -> Result<Value, Reject> {
         "user": s.user_id, "claimed": s.claimed, "closed": s.closed, "rating": s.rating, "ratings": s.ratings, "response": s.first_response_secs,
     })).collect();
     Ok(json!({
-        "list": list, "types": types, "stats": stats, "team": team, "days": days, "names": names, "manage": p.access.manage,
+        "list": list, "types": types, "stats": stats, "team": team, "days": days, "duty": duty, "me": p.session.user_id, "names": names, "manage": p.access.manage,
         "replies": replies.iter().map(|r| json!({"id": r.id, "name": r.name, "body": r.body})).collect::<Vec<_>>(),
         "blocks": blocks.iter().map(|b| json!({"user": b.user_id, "reason": b.reason, "at": b.at})).collect::<Vec<_>>(),
     }))
@@ -529,6 +531,7 @@ pub async fn ticket(
             .map_err(Error::from)?;
     let notes = app.notes(&p.guild, id, &p.session.user_id).await?;
     let events = app.ticket_events(id).await?;
+    let links = app.shared_links(id).await?;
     let replies = app.saved_replies(&p.guild).await?;
     let visible = visible_types(&p).await?;
     let past: Vec<(i64, i64, String, i64, Option<i32>)> = sqlx::query_as(
@@ -546,7 +549,9 @@ pub async fn ticket(
         .ticket_types(&p.guild)
         .await?
         .iter()
-        .filter(|k| k.enabled && k.id != t.type_id)
+        .filter(|k| {
+            k.enabled && k.id != t.type_id && !t.thread && k.options.thread_channel.is_none()
+        })
         .map(|k| json!({"id": k.id, "name": k.name}))
         .collect();
     let names = p
@@ -581,7 +586,7 @@ pub async fn ticket(
         "opener": t.opener_id, "claimed_by": t.claimed_by, "answers": answers(&t.answers), "close_reason": t.close_reason,
         "rating": t.rating, "rating_comment": t.rating_comment, "waiting": t.waiting, "tags": t.tags, "closed_by": t.closed_by,
         "asked": t.request_reason.is_some(), "close_due": t.close_due, "reopened": t.reopened, "types": types,
-        "past": past.iter().map(|(id, number, status, at, rating)| json!({"id": id, "number": number, "status": status, "at": at, "rating": rating})).collect::<Vec<_>>(),
+        "thread": t.thread, "links": links, "past": past.iter().map(|(id, number, status, at, rating)| json!({"id": id, "number": number, "status": status, "at": at, "rating": rating})).collect::<Vec<_>>(),
         "participants": participants, "messages": messages, "names": names,
         "notes": notes.iter().map(|n| json!({"author": n.author_id, "body": n.body, "at": n.at})).collect::<Vec<_>>(),
         "events": events.iter().map(|e| json!({"actor": e.actor_id, "text": if p.lang == Lang::Ar { &e.ar } else { &e.en }, "at": e.at})).collect::<Vec<_>>(),
@@ -725,7 +730,7 @@ async fn panels(p: &Page) -> Result<Value, Reject> {
         json!({"id": id, "title": title, "body": body, "accent": accent, "types": types, "channel": channel, "revision": revision, "buttons": buttons})
     }).collect();
     Ok(
-        json!({"form": p.form("tickets").await?, "types": types, "panels": panels, "picks": p.picks().await?}),
+        json!({"form": p.form("tickets").await?, "types": types, "panels": panels, "rules": app.keyword_rules(&p.guild).await?, "picks": p.picks().await?}),
     )
 }
 
@@ -863,4 +868,20 @@ pub async fn appeals(State(web): State<Web>, headers: HeaderMap) -> Data {
     Ok(Json(json!({"list": mine.iter().map(|a| json!({
         "case": a.case_number, "kind": a.case_kind, "status": a.status, "decision": a.decision,
     })).collect::<Vec<_>>()})))
+}
+
+/// The page behind a public transcript link. The unguessable link is the only key.
+pub async fn shared(State(web): State<Web>, Path(token): Path<String>) -> Response {
+    match web.app.shared_transcript(&token).await {
+        Ok(page) => axum::response::Html(page).into_response(),
+        Err(Error::NotFound) => (
+            StatusCode::NOT_FOUND,
+            "This link has expired or was turned off.\nانتهت صلاحية هذا الرابط أو أوقف.",
+        )
+            .into_response(),
+        Err(error) => {
+            tracing::error!(%error, "shared transcript not served");
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
+    }
 }

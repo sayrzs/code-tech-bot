@@ -7,6 +7,7 @@ use guild_shared::{
     discord::fake::*,
     flow::TypeOptions,
     protection::Windows,
+    rules::RuleInput,
     tickets::{Opened, TypeInput},
 };
 use sqlx::PgPool;
@@ -1459,4 +1460,210 @@ async fn duplicates_merge_and_leavers_are_closed(db: PgPool) {
         .await
         .unwrap();
     assert_eq!(w.app.ticket(GUILD, keep).await.unwrap().status, "closed");
+}
+
+#[sqlx::test(migrations = "../shared/migrations")]
+async fn tickets_live_in_private_threads(db: PgPool) {
+    let w = World::new(db);
+    // Outside threads the category stays required, and threads need permission to let staff in.
+    let threads = |claim: &str| TypeOptions {
+        thread_channel: Some(GENERAL.into()),
+        claim_mode: claim.into(),
+        channel_name: "help-{user}".into(),
+        ..Default::default()
+    };
+    let input = |claim| TypeInput {
+        name: "Threads".into(),
+        description: String::new(),
+        category_id: String::new(),
+        staff_roles: vec![SUPPORT_ROLE.into()],
+        log_channel_id: None,
+        accent: 0,
+        questions: vec![],
+        enabled: true,
+        max_open: 1,
+        cooldown_secs: 0,
+        inactivity_hours: 0,
+        retention_days: 30,
+        options: threads(claim),
+    };
+    let save = |claim| w.app.save_ticket_type(GUILD, ADMIN, None, input(claim));
+    assert!(
+        save("open").await.is_err(),
+        "the bot may not use threads yet"
+    );
+    for role in w.fake.state().guilds.get_mut(GUILD).unwrap()["roles"]
+        .as_array_mut()
+        .unwrap()
+    {
+        if role["id"] == BOT_ROLE {
+            role["permissions"] =
+                json!((u64::from(u32::MAX) | 1 << 34 | 1 << 36 | 1 << 38).to_string());
+        }
+        if role["id"] == GUILD {
+            role["permissions"] = json!((1u64 << 10 | 1 << 11 | 1 << 16 | 1 << 38).to_string());
+        }
+    }
+    assert!(
+        save("private").await.is_err(),
+        "threads cannot hide a claim"
+    );
+    let kind = save("open").await.unwrap();
+
+    // A lost answer finds the thread again instead of making a second one.
+    w.fake.state().lose_create_response = true;
+    let (id, thread) = w.opened(kind, "one").await;
+    assert_eq!(w.fake.calls("create_thread"), 1);
+    let data = w.fake.state().channels[&thread].clone();
+    assert_eq!(
+        (&data["type"], &data["invitable"]),
+        (&json!(12), &json!(false))
+    );
+    assert_eq!(data["name"], "0001-help-layla");
+    assert_eq!(data["people"], json!([BOT, MEMBER]));
+    let card = w.fake.state().messages[&thread][0].clone();
+    assert_eq!(card["allowed_mentions"]["roles"], json!([SUPPORT_ROLE]));
+
+    // The assignee is let in; people who are not staff are taken out by the sweep.
+    w.app.claim_ticket(GUILD, id, AGENT).await.unwrap();
+    w.app
+        .set_participant(GUILD, id, AGENT, OWNER, true)
+        .await
+        .unwrap();
+    w.fake.state().channels.get_mut(&thread).unwrap()["people"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!(MODERATOR));
+    w.app.sweep().await.unwrap();
+    let people = w.fake.state().channels[&thread]["people"].clone();
+    assert_eq!(people, json!([BOT, MEMBER, AGENT, OWNER]));
+
+    let other = w.ticket_type().await;
+    assert!(w.app.move_ticket(GUILD, id, AGENT, other).await.is_err());
+
+    w.app
+        .close_ticket(GUILD, id, Some(AGENT), "done")
+        .await
+        .unwrap();
+    let data = w.fake.state().channels[&thread].clone();
+    assert!(data["locked"] == true && data["archived"] == true);
+    w.app.reopen_ticket(GUILD, id, AGENT).await.unwrap();
+    assert!(w.fake.state().channels[&thread]["locked"] == false);
+    w.app.delete_ticket(GUILD, id, AGENT).await.unwrap();
+    assert!(!w.fake.state().channels.contains_key(&thread));
+}
+
+#[sqlx::test(migrations = "../shared/migrations")]
+async fn keywords_and_duty_sort_new_tickets(db: PgPool) {
+    let w = World::new(db);
+    let options = TypeOptions {
+        auto_assign: true,
+        ..Default::default()
+    };
+    let kind = w.ticket_type_with("Support", SUPPORT_ROLE, options).await;
+    let rule = |words: &str, action: &str, priority, tag: &str| RuleInput {
+        type_id: kind,
+        words: words.into(),
+        channels: vec![GENERAL.into()],
+        action: action.into(),
+        priority,
+        tag: tag.into(),
+        enabled: true,
+    };
+    let save = |input| w.app.save_rule(GUILD, ADMIN, None, input);
+    assert!(save(rule(" , ", "offer", None, "")).await.is_err());
+    assert!(save(rule("help", "none", None, "")).await.is_err());
+    save(rule("refund", "open", Some(3), "money"))
+        .await
+        .unwrap();
+    save(rule("broken", "offer", None, "")).await.unwrap();
+
+    assert!(w.app.set_duty(GUILD, MEMBER, true).await.is_err());
+    w.app.set_duty(GUILD, AGENT, true).await.unwrap();
+
+    let say = async |user: &str, id: &str, channel: &str, text: &str| {
+        let message = json!({"id": id, "guild_id": GUILD, "channel_id": channel, "content": text,
+            "author": {"id": user}, "member": {"roles": roles_of(&w.fake, user)}});
+        events::dispatch(&w.app, &Windows::default(), "MESSAGE_CREATE", &message)
+            .await
+            .unwrap();
+    };
+    // Staff, other channels and other words are left alone.
+    say(AGENT, "1", GENERAL, "refund").await;
+    say(MEMBER, "2", LOGS, "refund").await;
+    say(MEMBER, "3", GENERAL, "refunded").await;
+    assert_eq!(w.scalar("SELECT count(*) FROM tickets").await, 0);
+
+    say(MEMBER, "4", GENERAL, "Where is my REFUND?").await;
+    say(MEMBER, "5", GENERAL, "refund refund").await;
+    assert_eq!(w.scalar("SELECT count(*) FROM tickets").await, 1);
+    let ticket = w.app.ticket(GUILD, 1).await.unwrap();
+    assert_eq!(
+        (ticket.priority, ticket.tags),
+        (3, vec!["money".to_owned()])
+    );
+    assert_eq!(ticket.claimed_by.as_deref(), Some(AGENT));
+    assert!(ticket.answers.to_string().contains("Where is my REFUND?"));
+
+    // The offer is a button that leads to the usual form.
+    say(MODERATOR, "6", GENERAL, "it is broken").await;
+    let offer = w.fake.state().messages[GENERAL][0].clone();
+    assert_eq!(offer["message_reference"]["message_id"], "6");
+    let button = format!("t:key:{kind}");
+    assert!(offer.to_string().contains(&button));
+    let form = w.click(MODERATOR, GENERAL, &button, &[]).await.unwrap();
+    assert!(matches!(form, Reply::Modal(_)));
+
+    // The next ticket goes to the person with less to do.
+    w.fake.state().members.insert(
+        (GUILD.into(), "7".into()),
+        json!({"user":{"id":"7","username":"Second"},"roles":[SUPPORT_ROLE]}),
+    );
+    w.app.set_duty(GUILD, "7", true).await.unwrap();
+    w.app
+        .open_ticket(GUILD, MODERATOR, kind, vec!["hi".into()], "two")
+        .await
+        .unwrap();
+    let next = w.app.ticket(GUILD, 2).await.unwrap();
+    assert_eq!(next.claimed_by.as_deref(), Some("7"));
+}
+
+#[sqlx::test(migrations = "../shared/migrations")]
+async fn public_links_expire_and_can_be_turned_off(db: PgPool) {
+    let w = World::new(db);
+    let kind = w.ticket_type().await;
+    let (id, _) = w.opened(kind, "one").await;
+    w.app.reply_ticket(GUILD, id, AGENT, "On it").await.unwrap();
+    let share = |user, days| w.app.share_transcript(GUILD, id, user, days);
+    assert!(share(MEMBER, 7).await.is_err() && share(AGENT, 31).await.is_err());
+    let token = async || {
+        let url = share(AGENT, 7).await.unwrap();
+        url.rsplit('/').next().unwrap().to_owned()
+    };
+    let first = token().await;
+    assert_eq!(first.len(), 64);
+    assert!(
+        w.app
+            .shared_transcript(&first)
+            .await
+            .unwrap()
+            .contains("help")
+    );
+    let page = w.app.shared_transcript(&first).await.unwrap();
+    assert!(page.contains("Sami") && !page.contains("&lt;@"));
+    assert!(w.app.shared_transcript("guess").await.is_err());
+    let stored: Vec<u8> = sqlx::query_scalar("SELECT token_hash FROM transcript_links")
+        .fetch_one(&w.app.db)
+        .await
+        .unwrap();
+    assert_ne!(stored, first.as_bytes(), "only a hash is kept");
+
+    sqlx::query("UPDATE transcript_links SET expires_at = 1")
+        .execute(&w.app.db)
+        .await
+        .unwrap();
+    assert!(w.app.shared_transcript(&first).await.is_err());
+    let second = token().await;
+    w.app.unshare_transcript(GUILD, id, AGENT).await.unwrap();
+    assert!(w.app.shared_transcript(&second).await.is_err());
 }

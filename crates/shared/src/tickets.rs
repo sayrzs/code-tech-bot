@@ -59,6 +59,20 @@ pub struct Ticket {
     pub close_due: Option<i64>,
     pub merged_into: Option<i64>,
     pub reopened: i32,
+    pub thread: bool,
+}
+
+impl TicketType {
+    /// In a private thread the mention is also what lets the team in.
+    pub(crate) fn pings(&self) -> bool {
+        self.options.ping || self.options.thread_channel.is_some()
+    }
+}
+
+/// The chat message a ticket is about. A `quote` stands in for the intake questions.
+pub struct Source<'a> {
+    pub link: &'a str,
+    pub quote: Option<&'a str>,
 }
 
 #[derive(Debug)]
@@ -78,6 +92,21 @@ pub(crate) fn overwrite(id: &str, kind: u8, allow: u64, deny: u64) -> Value {
 
 pub(crate) fn reference(number: i64) -> String {
     format!("ticket-{number:04}")
+}
+
+/// The channel or thread name. A thread always carries the number, which is how it is found again.
+fn channel_name(kind: &TicketType, ticket: &Ticket, opener: &str) -> String {
+    let number = format!("{:04}", ticket.number);
+    let mut name = kind
+        .options
+        .channel_name
+        .replace("{number}", &number)
+        .replace("{user}", opener)
+        .replace("{type}", &kind.name);
+    if kind.options.thread_channel.is_some() && !kind.options.channel_name.contains("{number}") {
+        name = format!("{number}-{name}");
+    }
+    flow::slug(&name)
 }
 
 /// How a channel is recognised when Discord's answer to its creation was lost.
@@ -213,7 +242,35 @@ impl App {
         let channels = self.discord.channels(guild).await?;
         let is_kind =
             |id: &str, kind: u64| channels.iter().any(|c| c["id"] == id && c["type"] == kind);
-        if !is_kind(&input.category_id, 4) {
+        let options = input.options.check()?;
+        if let Some(parent) = &options.thread_channel {
+            if !is_kind(parent, 0) {
+                return Err(invalid(
+                    "Choose a text channel for the threads.",
+                    "اختر قناة نصية للثريدات.",
+                ));
+            }
+            let mentionable = snapshot.bot.has(perms::MENTION_EVERYONE)
+                || input.staff_roles.iter().all(|id| {
+                    snapshot
+                        .role(id)
+                        .is_some_and(|role| role["mentionable"] == true)
+                });
+            if !mentionable {
+                return Err(invalid(
+                    "Threads let the team in by mentioning it. Give the bot Mention Everyone, or make the support roles mentionable.",
+                    "ينضم الفريق للثريد بالإشارة إليه. امنح البوت صلاحية الإشارة للجميع أو اجعل رتب الدعم قابلة للإشارة.",
+                ));
+            }
+            if snapshot.bot.permissions & perms::THREAD_NEEDS != perms::THREAD_NEEDS
+                && !snapshot.bot.has(perms::ADMINISTRATOR)
+            {
+                return Err(invalid(
+                    "The bot needs Create Private Threads, Manage Threads and Send Messages in Threads.",
+                    "يحتاج البوت صلاحيات إنشاء ثريدات خاصة وإدارتها والإرسال فيها.",
+                ));
+            }
+        } else if !is_kind(&input.category_id, 4) {
             return Err(invalid(
                 "Choose a category from this server.",
                 "اختر تصنيفا من هذا الخادم.",
@@ -229,7 +286,6 @@ impl App {
                 "اختر قناة سجل من هذا الخادم.",
             ));
         }
-        let options = input.options.check()?;
         if options
             .review_channel
             .as_deref()
@@ -320,7 +376,6 @@ impl App {
         Ok(id)
     }
 
-    /// Reserve a ticket, create its private channel and post the intake answers.
     /// New support roles or claim rules also apply to tickets that are already open.
     async fn refresh_access(&self, old: &TicketType, new: &TicketType) -> Result<()> {
         let claims = old.options.claim_mode != new.options.claim_mode;
@@ -333,6 +388,14 @@ impl App {
                 .fetch_all(&self.db)
                 .await?;
         for ticket in open {
+            if let (true, Some(thread)) = (ticket.thread, ticket.channel_id.as_deref()) {
+                let mut card = ui::message(vec![ui::text(&flow::mentions(new))])?;
+                flow::allow_ping(&mut card, new, None);
+                if let Err(error) = self.discord.send(thread, card, vec![]).await {
+                    tracing::warn!(guild = ticket.guild_id, %error, "new team not added to thread");
+                }
+                continue;
+            }
             let mut drop = old.staff_roles.clone();
             drop.extend(ticket.claimed_by.clone());
             if let Err(error) = self.sync_access(new, &ticket, &drop, json!({})).await {
@@ -342,6 +405,7 @@ impl App {
         Ok(())
     }
 
+    /// Reserve a ticket, create its private channel and post the intake answers.
     pub async fn open_ticket(
         &self,
         guild: &str,
@@ -354,7 +418,7 @@ impl App {
             .await
     }
 
-    /// `actor` differs from `user` when staff open a ticket for a member. `about` links a message.
+    /// `actor` differs from `user` when staff open a ticket for a member. `about` is the message it started from.
     #[allow(clippy::too_many_arguments)]
     pub async fn open_ticket_as(
         &self,
@@ -363,7 +427,7 @@ impl App {
         user: &str,
         type_id: i64,
         answers: Vec<String>,
-        about: Option<&str>,
+        about: Option<Source<'_>>,
         key: &str,
     ) -> Result<Opened> {
         let lang = self.lang(guild).await?;
@@ -392,7 +456,10 @@ impl App {
             }
             snapshot.require_member(self, user).await?;
         }
-        let mut answers: Vec<Value> = if kind.questions.is_empty() {
+        let quote = about.as_ref().and_then(|a| a.quote);
+        let mut answers: Vec<Value> = if let Some(quote) = quote {
+            vec![json!([lang.t("Message", "الرسالة"), quote])]
+        } else if kind.questions.is_empty() {
             answers
                 .first()
                 .map(|a| text_in(a, 0, 1000))
@@ -414,10 +481,10 @@ impl App {
                 })
                 .collect::<Result<_>>()?
         };
-        if let Some(link) = about {
+        if let Some(source) = about {
             answers.push(json!([
                 lang.t("About this message", "عن هذه الرسالة"),
-                link
+                source.link
             ]));
         }
         if !self.once(&format!("ticket-open:{key}")).await? {
@@ -524,6 +591,11 @@ impl App {
 
     async fn create_ticket_channel(&self, kind: &TicketType, ticket: &Ticket) -> Result<String> {
         let guild = Guild::load(self, &ticket.guild_id).await?;
+        if let Some(parent) = kind.options.thread_channel.as_deref() {
+            return self
+                .create_ticket_thread(&guild, kind, ticket, parent)
+                .await;
+        }
         // Without both the bot cannot make a channel private, so it must not make one at all.
         guild.require_bot(perms::MANAGE_CHANNELS)?;
         guild.require_bot(perms::MANAGE_ROLES)?;
@@ -541,14 +613,9 @@ impl App {
             std::slice::from_ref(&ticket.opener_id),
         );
         let opener = guild.require_member(self, &ticket.opener_id).await?.name;
-        let name = kind
-            .options
-            .channel_name
-            .replace("{number}", &format!("{:04}", ticket.number))
-            .replace("{user}", &opener)
-            .replace("{type}", &kind.name);
+        let name = channel_name(kind, ticket, &opener);
         let body = json!({
-            "name": flow::slug(&name), "type": 0, "parent_id": kind.category_id,
+            "name": name, "type": 0, "parent_id": kind.category_id,
             "topic": topic(ticket), "permission_overwrites": overwrites,
         });
         let created = self
@@ -560,20 +627,59 @@ impl App {
         Ok(channel)
     }
 
+    async fn create_ticket_thread(
+        &self,
+        guild: &Guild,
+        kind: &TicketType,
+        ticket: &Ticket,
+        parent: &str,
+    ) -> Result<String> {
+        for need in [
+            perms::CREATE_PRIVATE_THREADS,
+            perms::MANAGE_THREADS,
+            perms::SEND_MESSAGES_IN_THREADS,
+        ] {
+            guild.require_bot(need)?;
+        }
+        let home = self.discord.channel(parent).await?;
+        let opener = guild.require_member(self, &ticket.opener_id).await?;
+        let needed = perms::VIEW_CHANNEL | perms::SEND_MESSAGES_IN_THREADS;
+        if home["guild_id"] != ticket.guild_id.as_str()
+            || guild.channel_permissions(&opener, &home) & needed != needed
+        {
+            return Err(denied(
+                "Members cannot use threads in the ticket channel. Ask an administrator to check it.",
+                "لا يستطيع الأعضاء استخدام الثريدات في قناة التذاكر. اطلب من مسؤول التحقق منها.",
+            ));
+        }
+        let body = json!({
+            "name": channel_name(kind, ticket, &opener.name), "type": 12, "invitable": false, "auto_archive_duration": 10080,
+        });
+        let created = self
+            .discord
+            .create_thread(parent, body, "Ticket opened")
+            .await?;
+        let thread = str_of(&created, "id").to_owned();
+        self.adopt_channel(kind, ticket, &thread).await?;
+        Ok(thread)
+    }
+
     /// Verify privacy, mark the ticket open and only then post the member's answers.
     async fn adopt_channel(&self, kind: &TicketType, ticket: &Ticket, channel: &str) -> Result<()> {
         let data = self.discord.channel(channel).await?;
-        let private = data["permission_overwrites"]
-            .as_array()
-            .is_some_and(|list| {
-                list.iter().any(|o| {
-                    o["id"] == ticket.guild_id.as_str()
-                        && o["deny"]
-                            .as_str()
-                            .and_then(|d| d.parse::<u64>().ok())
-                            .is_some_and(|d| d & perms::VIEW_CHANNEL != 0)
-                })
-            });
+        let thread = data["type"] == 12;
+        let private = thread
+            || data["permission_overwrites"]
+                .as_array()
+                .is_some_and(|list| {
+                    list.iter().any(|o| {
+                        o["id"] == ticket.guild_id.as_str()
+                            && o["deny"]
+                                .as_str()
+                                .and_then(|d| d.parse::<u64>().ok())
+                                .is_some_and(|d| d & perms::VIEW_CHANNEL != 0)
+                    })
+                });
         if !private {
             self.discord
                 .delete_channel(channel, "Ticket channel was not private")
@@ -583,11 +689,17 @@ impl App {
                 "تعذر جعل القناة خاصة، لذلك لم ينشر شيء.",
             ));
         }
-        sqlx::query("UPDATE tickets SET channel_id=$2, status='open' WHERE id=$1")
+        sqlx::query("UPDATE tickets SET channel_id=$2, status='open', thread=$3 WHERE id=$1")
             .bind(ticket.id)
             .bind(channel)
+            .bind(thread)
             .execute(&self.db)
             .await?;
+        if thread {
+            self.discord
+                .set_thread_member(channel, &ticket.opener_id, true)
+                .await?;
+        }
         let lang = self.lang(&ticket.guild_id).await?;
         let picture = self.avatar(&ticket.guild_id, &ticket.opener_id).await;
         let options = &kind.options;
@@ -660,19 +772,38 @@ impl App {
             None => (Text::new("opened", "فتحت"), &ticket.opener_id),
         };
         self.support_log(kind, ticket, event, actor).await;
+        // The ticket is open either way; sorting it is a convenience.
+        if let Err(error) = self.sort_ticket(kind, ticket.id).await {
+            tracing::warn!(guild = ticket.guild_id, %error, "new ticket not sorted");
+        }
         Ok(())
     }
 
     /// Find the channel of a reservation whose creation response never arrived.
     pub async fn reconcile_ticket(&self, ticket: &Ticket) -> Result<Option<String>> {
         let kind = self.ticket_type(&ticket.guild_id, ticket.type_id).await?;
-        let name = topic(ticket);
-        let found = self
-            .discord
-            .channels(&ticket.guild_id)
-            .await?
-            .into_iter()
-            .find(|c| c["topic"] == name.as_str() && c["parent_id"] == kind.category_id.as_str());
+        let found = if let Some(parent) = kind.options.thread_channel.as_deref() {
+            let opener = self
+                .discord
+                .member(&ticket.guild_id, &ticket.opener_id)
+                .await?
+                .map_or(String::new(), |m| perms::display_name(&m));
+            let name = channel_name(&kind, ticket, &opener);
+            self.discord
+                .active_threads(&ticket.guild_id)
+                .await?
+                .into_iter()
+                .find(|c| c["name"] == name.as_str() && c["parent_id"] == parent)
+        } else {
+            let name = topic(ticket);
+            self.discord
+                .channels(&ticket.guild_id)
+                .await?
+                .into_iter()
+                .find(|c| {
+                    c["topic"] == name.as_str() && c["parent_id"] == kind.category_id.as_str()
+                })
+        };
         let Some(found) = found else { return Ok(None) };
         let channel = str_of(&found, "id").to_owned();
         self.adopt_channel(&kind, ticket, &channel).await?;
@@ -819,14 +950,18 @@ impl App {
         }
         if add {
             snapshot.require_member(self, user).await?;
-            self.discord
-                .set_overwrite(
-                    channel,
-                    user,
-                    overwrite(user, 1, MEMBER_ACCESS, 0),
-                    "Ticket participant",
-                )
-                .await?;
+            if ticket.thread {
+                self.discord.set_thread_member(channel, user, true).await?;
+            } else {
+                self.discord
+                    .set_overwrite(
+                        channel,
+                        user,
+                        overwrite(user, 1, MEMBER_ACCESS, 0),
+                        "Ticket participant",
+                    )
+                    .await?;
+            }
             sqlx::query("INSERT INTO ticket_participants VALUES ($1,$2) ON CONFLICT DO NOTHING")
                 .bind(id)
                 .bind(user)
@@ -841,6 +976,9 @@ impl App {
                     .await?;
             if removed.rows_affected() == 0 {
                 return Err(Error::NotFound);
+            }
+            if ticket.thread {
+                self.discord.set_thread_member(channel, user, false).await?;
             }
             // Rebuilt rather than deleted: an assignee who was also added keeps their own access.
             self.sync_access(&kind, &ticket, &[user.to_owned()], json!({}))
@@ -933,7 +1071,15 @@ impl App {
         );
         let mut file = None;
         if let Some(channel) = ticket.channel_id.as_deref() {
+            if ticket.thread {
+                self.discord
+                    .update_channel(channel, json!({"locked": true}), "Ticket closed")
+                    .await?;
+            }
             for user in self.participants(ticket).await? {
+                if ticket.thread {
+                    break;
+                }
                 let read_only = overwrite(
                     &user,
                     1,
@@ -996,6 +1142,15 @@ impl App {
                 Some(kind.accent as u32),
             )])?;
             self.discord.send(channel, card, vec![]).await?;
+            if ticket.thread {
+                self.discord
+                    .update_channel(
+                        channel,
+                        json!({"archived": true, "locked": true}),
+                        "Ticket closed",
+                    )
+                    .await?;
+            }
         }
         self.support_log_with(
             kind,
@@ -1081,7 +1236,19 @@ impl App {
             }
             Err(e) => return Err(e.into()),
         }
+        if ticket.thread {
+            self.discord
+                .update_channel(
+                    channel,
+                    json!({"archived": false, "locked": false}),
+                    "Ticket reopened",
+                )
+                .await?;
+        }
         for user in self.participants(&ticket).await? {
+            if ticket.thread {
+                break;
+            }
             self.discord
                 .set_overwrite(
                     channel,
@@ -1240,7 +1407,40 @@ impl App {
     }
 
     /// Warn idle tickets, then close them a day after the warning.
+    /// Take people out of open ticket threads once they are no longer staff, opener or added.
+    async fn audit_threads(&self) -> Result<()> {
+        let open: Vec<Ticket> =
+            sqlx::query_as("SELECT * FROM tickets WHERE status='open' AND thread LIMIT 200")
+                .fetch_all(&self.db)
+                .await?;
+        for ticket in open {
+            let result: Result<()> = async {
+                let thread = ticket.channel_id.as_deref().ok_or(Error::NotFound)?;
+                let kind = self.ticket_type(&ticket.guild_id, ticket.type_id).await?;
+                let guild = Guild::load(self, &ticket.guild_id).await?;
+                let people = self.participants(&ticket).await?;
+                for entry in self.discord.thread_members(thread).await? {
+                    let user = str_of(&entry, "user_id");
+                    let kept = user == guild.bot.id
+                        || people.iter().any(|p| p == user)
+                        || !entry["member"].is_object()
+                        || is_staff(&kind, &guild.resolve(&entry["member"]));
+                    if !kept {
+                        self.discord.set_thread_member(thread, user, false).await?;
+                    }
+                }
+                Ok(())
+            }
+            .await;
+            if let Err(error) = result {
+                tracing::warn!(guild = ticket.guild_id, %error, "ticket thread not checked");
+            }
+        }
+        Ok(())
+    }
+
     pub async fn sweep_inactive_tickets(&self) -> Result<()> {
+        self.audit_threads().await?;
         let warn: Vec<(String, String, String)> = sqlx::query_as(
             "UPDATE tickets t SET warned_at=$1 FROM ticket_types k
              WHERE t.type_id=k.id AND t.status='open' AND t.waiting='member' AND t.warned_at IS NULL AND k.inactivity_hours > 0

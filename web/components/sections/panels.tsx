@@ -3,15 +3,15 @@
 import { Plus, Send } from "lucide-react";
 import { useState } from "react";
 import { ActionForm } from "@/components/action";
-import { Card, Empty, Fold } from "@/components/bits";
-import { Area, Color, MultiPick, NumberField, roleOptions, Select, Text, Toggle } from "@/components/fields";
+import { Card, Empty, Fold, priorities } from "@/components/bits";
+import { Area, channelOptions, Color, MultiPick, NumberField, roleOptions, Select, Text, Toggle } from "@/components/fields";
 import { ChannelPick } from "@/components/pickers";
 import { DiscordCard, SettingsForm } from "@/components/settings-form";
 import { Title } from "@/components/shell";
 import { HaloToggleGroup } from "@/components/ui/halo-toggle-group";
 import { Questions } from "@/components/questions";
 import { useT } from "@/lib/i18n";
-import type { Panel, Panels as Data, TicketType } from "@/lib/types";
+import type { KeywordRule, Panel, Panels as Data, TicketType } from "@/lib/types";
 import { cn, hex } from "@/lib/utils";
 
 const ACCENT = 0x56d6b4;
@@ -32,6 +32,17 @@ export function Panels({ guild, data }: { guild: string; data: Data }) {
           ))}
           <Fold open={data.types.length === 0} summary={fresh(t("New ticket type", "نوع تذكرة جديد"))}><TypeForm guild={guild} data={data} /></Fold>
         </Card>
+        {data.types.length > 0 && (
+          <Card title={t("Keyword rules", "قواعد الكلمات")}>
+            <p className="mb-2 text-sm text-muted-foreground">{t("Reacting to chat needs the Message Content intent, switched on in the Discord developer portal.", "الرد على رسائل الدردشة يحتاج تفعيل Message Content في بوابة مطوري Discord.")}</p>
+            {data.rules.map((rule) => (
+              <Fold key={rule.id} summary={<><span dir="auto" className="truncate">{rule.words.join(", ")}</span><span dir="auto" className="text-xs text-muted-foreground">{data.types.find((x) => x.id === rule.type_id)?.name}{!rule.enabled && ` · ${t("Disabled", "معطل")}`}</span></>}>
+                <RuleForm guild={guild} data={data} rule={rule} />
+              </Fold>
+            ))}
+            <Fold summary={fresh(t("New rule", "قاعدة جديدة"))}><RuleForm guild={guild} data={data} /></Fold>
+          </Card>
+        )}
         <Card title={t("Panels", "اللوحات")}>
           {data.types.length === 0 ? <Empty>{t("Create a ticket type first.", "أنشئ نوع تذكرة أولا.")}</Empty> : (
             <>
@@ -66,7 +77,8 @@ function TypeForm({ guild, data, type }: { guild: string; data: Data; type?: Tic
       <div {...page("basics")}>
         <Text name="name" label={t("Name", "الاسم")} value={type?.name} max={45} required />
         <Text name="description" label={t("Description", "الوصف")} value={type?.description} max={100} />
-        <ChannelPick name="category" label={t("Channel category", "فئة القنوات")} channels={channels} types={[4]} value={type?.category} />
+        <ChannelPick name="category" label={t("Channel category", "فئة القنوات")} channels={channels} types={[4]} value={type?.category || (o?.thread_channel ? "" : undefined)} none={t("None, only for threads", "بدون، للثريدات فقط")} />
+        <ChannelPick name="thread_channel" label={t("Open as private threads in", "فتحها كثريدات خاصة في")} channels={channels} types={[0]} value={o?.thread_channel ?? ""} none={t("No, use channels", "لا، استخدم القنوات")} />
         <ChannelPick name="log_channel" label={t("Log channel", "قناة السجل")} channels={channels} value={type?.log_channel ?? ""} none={none} />
         <Text name="channel_name" label={t("Channel name: {number}, {user}, {type}", "اسم القناة: {number} و{user} و{type}")} value={o?.channel_name ?? "ticket-{number}"} max={60} required />
         <Color name="accent" label={t("Accent", "اللون")} value={type?.accent ?? ACCENT} />
@@ -92,6 +104,7 @@ function TypeForm({ guild, data, type }: { guild: string; data: Data; type?: Tic
         <Clock name="hours_to" label={t("Support ends", "نهاية الدعم")} value={o?.hours_to} />
         <div className="md:col-span-full"><MultiPick name="days" label={t("Working days, none is every day", "أيام العمل، بلا اختيار يعني كل يوم")} options={days.map((label, i) => ({ value: String(i), label }))} value={(o?.days ?? []).map(String)} /></div>
         <Toggle name="hours_strict" label={t("Refuse new tickets outside those hours", "رفض التذاكر الجديدة خارج هذه الأوقات")} on={o?.hours_strict ?? false} />
+        <Toggle name="auto_assign" label={t("Give new tickets to staff on duty, in turn", "توزيع التذاكر الجديدة على المناوبين بالدور")} on={o?.auto_assign ?? false} />
         <Toggle name="ping" label={t("Mention the support roles on new tickets", "الإشارة إلى رتب الدعم عند فتح تذكرة")} on={o?.ping ?? false} />
         <Toggle name="anonymous" label={t("Hide who sent dashboard and saved replies", "إخفاء مرسل ردود اللوحة والردود المحفوظة")} on={o?.anonymous ?? false} />
       </div>
@@ -115,6 +128,29 @@ function TypeForm({ guild, data, type }: { guild: string; data: Data; type?: Tic
       </div>
       <button className="btn btn-main justify-self-start">{t("Save ticket type", "حفظ نوع التذكرة")}</button>
     </ActionForm>
+  );
+}
+
+function RuleForm({ guild, data, rule }: { guild: string; data: Data; rule?: KeywordRule }) {
+  const t = useT();
+  const act = `/api/guilds/${guild}/actions`;
+  return (
+    <div className="grid gap-4">
+      <ActionForm path={`${act}/rule.save`} hidden={rule && { id: rule.id }} revision={rule?.revision} clears={!rule} guards className="grid gap-x-6 gap-y-4 md:grid-cols-2">
+        <div className="md:col-span-full"><Area name="words" label={t("Words or phrases, separated by commas", "كلمات أو عبارات تفصلها فواصل")} value={rule?.words.join(", ")} max={1500} rows={2} required /></div>
+        <Select name="type" label={t("Ticket type", "نوع التذكرة")} value={String(rule?.type_id ?? data.types[0]!.id)} options={data.types.map((x) => ({ value: String(x.id), label: x.name }))} />
+        <Select
+          name="action" label={t("When someone writes them in chat", "عندما يكتبها أحد في الدردشة")} value={rule?.action ?? "offer"}
+          options={[{ value: "offer", label: t("Reply with an Open a ticket button", "الرد بزر فتح تذكرة") }, { value: "open", label: t("Open a ticket at once", "فتح تذكرة فورا") }, { value: "none", label: t("Do nothing", "لا شيء") }]}
+        />
+        <div className="md:col-span-full"><MultiPick name="channels" label={t("Only in these channels, none is everywhere", "في هذه القنوات فقط، بلا اختيار يعني الكل")} options={channelOptions(data.picks.channels, [0, 5])} value={rule?.channels ?? []} /></div>
+        <Select name="priority" label={t("Priority of tickets with these words", "أولوية التذاكر التي تحويها")} value={rule?.priority == null ? "" : String(rule.priority)} none={t("Leave as it is", "دون تغيير")} options={priorities(t).map((label, i) => ({ value: String(i), label }))} />
+        <Text name="tag" label={t("Tag them with", "وسمها بـ")} value={rule?.tag} max={24} />
+        <Toggle name="enabled" label={t("Enabled", "مفعل")} on={rule?.enabled ?? true} />
+        <button className="btn btn-main justify-self-start md:col-start-1">{t("Save rule", "احفظ القاعدة")}</button>
+      </ActionForm>
+      {rule && <ActionForm path={`${act}/rule.delete`} hidden={{ id: rule.id }}><button className="btn btn-bad btn-sm">{t("Delete rule", "احذف القاعدة")}</button></ActionForm>}
+    </div>
   );
 }
 

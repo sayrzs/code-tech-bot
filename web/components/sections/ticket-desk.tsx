@@ -4,7 +4,7 @@ import { ArrowLeft, Download, Lock, Paperclip, Send, X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ActionForm, useAction } from "@/components/action";
 import { Avatar, Card, Fold, Person, priorities, Status, Tag, Time, Waiting } from "@/components/bits";
 import { Confirm, NumberField, Select, Text } from "@/components/fields";
@@ -148,6 +148,7 @@ export function TicketDesk({ guild, data }: { guild: string; data: TicketDetail 
               </Fold>
             </section>
           )}
+          <ShareCard act={act} id={data.id} links={data.links} />
           {data.past.length > 0 && (
             <Card title={t("Earlier tickets", "تذاكر سابقة")}>
               <ul className="-my-1 grid gap-1 text-sm">
@@ -171,6 +172,30 @@ export function TicketDesk({ guild, data }: { guild: string; data: TicketDetail 
         </div>
       </div>
     </>
+  );
+}
+
+function ShareCard({ act, id, links }: { act: (name: string) => string; id: number; links: number }) {
+  const t = useT();
+  const [url, setUrl] = useState("");
+  const [copied, setCopied] = useState(false);
+  return (
+    <section className="panel animate-rise px-5 py-2">
+      <Fold summary={<>{t("Public transcript link", "رابط عام للمحادثة")}{links > 0 && <span className="text-xs text-warn">{links} {t("active", "فعال")}</span>}</>}>
+        <p className="mb-3 text-sm text-muted-foreground">{t("Anyone with the link can read the whole conversation without signing in. Staff notes are not in it.", "يستطيع كل من لديه الرابط قراءة المحادثة كاملة دون تسجيل دخول. لا تظهر فيها ملاحظات الطاقم.")}</p>
+        <ActionForm path={act("share")} hidden={{ id }} onSaved={(result) => { setUrl(result.url ?? ""); setCopied(false); }} className="flex items-end gap-2">
+          <div className="flex-1"><Select name="days" label={t("Works for", "يعمل لمدة")} value="7" options={["1", "7", "30"].map((value) => ({ value, label: `${value} ${t("days", "أيام")}` }))} /></div>
+          <button className="btn">{t("Make link", "أنشئ رابطا")}</button>
+        </ActionForm>
+        {url && (
+          <div className="mt-3 flex gap-2">
+            <input readOnly value={url} dir="ltr" aria-label={t("Link, shown once", "الرابط، يظهر مرة واحدة")} onFocus={(event) => event.target.select()} className="field h-10 py-0" />
+            <button type="button" className="btn" onClick={() => void navigator.clipboard.writeText(url).then(() => setCopied(true))}>{copied ? t("Copied", "نسخ") : t("Copy", "انسخ")}</button>
+          </div>
+        )}
+        {links > 0 && <ActionForm path={act("unshare")} hidden={{ id }} onSaved={() => setUrl("")} className="mt-3"><button className="btn btn-bad btn-sm">{t("Turn off all links", "أوقف كل الروابط")}</button></ActionForm>}
+      </Fold>
+    </section>
   );
 }
 

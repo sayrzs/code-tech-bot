@@ -2,7 +2,7 @@ use super::{In, number, text_field};
 use crate::Reply;
 use guild_shared::{
     Error, Result, invalid, perms, snowflake,
-    tickets::{Opened, Ticket, TicketType, TypeInput},
+    tickets::{Opened, Source, Ticket, TicketType, TypeInput},
 };
 use tidewire::{
     Value,
@@ -508,7 +508,12 @@ async fn choose_move(i: &In<'_>, ticket: &Ticket) -> Result<Reply> {
         .ticket_types(i.guild)
         .await?
         .iter()
-        .filter(|t| t.enabled && t.id != ticket.type_id)
+        .filter(|t| {
+            t.enabled
+                && t.id != ticket.type_id
+                && !ticket.thread
+                && t.options.thread_channel.is_none()
+        })
         .map(|t| ui::option(&t.name, &t.id.to_string()))
         .collect();
     if options.is_empty() {
@@ -535,6 +540,18 @@ pub(super) async fn command(i: &In<'_>) -> Result<Reply> {
                 None => String::new(),
             };
             return choose(i, &rest).await;
+        }
+        "duty" => {
+            let on = i.ctx.option("on").and_then(Value::as_bool).unwrap_or(true);
+            i.app.set_duty(i.guild, i.user, on).await?;
+            return i.done(if on {
+                i.t(
+                    "You are on duty and can be given new tickets.",
+                    "أنت في المناوبة وقد تكلف بتذاكر جديدة.",
+                )
+            } else {
+                i.t("You are off duty.", "انتهت مناوبتك.")
+            });
         }
         "block" => {
             i.app
@@ -618,6 +635,23 @@ pub(super) async fn command(i: &In<'_>) -> Result<Reply> {
                 .await?;
             i.done(i.t("The member was asked.", "سئل العضو."))
         }
+        "share" => {
+            let url = i
+                .app
+                .share_transcript(i.guild, id, i.user, i.int("days").unwrap_or(7))
+                .await?;
+            i.done(&format!(
+                "{}\n{url}",
+                i.t(
+                    "Anyone with this link can read the conversation:",
+                    "يستطيع كل من لديه الرابط قراءة المحادثة:"
+                )
+            ))
+        }
+        "unshare" => {
+            i.app.unshare_transcript(i.guild, id, i.user).await?;
+            i.done(i.t("Public links are off.", "أوقفت الروابط العامة."))
+        }
         "move" => choose_move(i, &ticket).await,
         "merge" => {
             i.app
@@ -670,6 +704,11 @@ pub(super) async fn component(i: &In<'_>, action: &str, args: &[&str]) -> Result
             }
             intake(i, &i.app.ticket_type(i.guild, kind).await?, "")
         }
+        // The button a keyword rule posted.
+        "key" => {
+            let kind = number(args.first().copied())?;
+            intake(i, &i.app.ticket_type(i.guild, kind).await?, "")
+        }
         "intake" => {
             let kind = number(args.first().copied())?;
             let lines = i.app.ticket_type(i.guild, kind).await?.questions;
@@ -697,7 +736,7 @@ pub(super) async fn component(i: &In<'_>, action: &str, args: &[&str]) -> Result
                     args.get(1).copied().unwrap_or(i.user),
                     kind,
                     answers,
-                    about.as_deref(),
+                    about.as_deref().map(|link| Source { link, quote: None }),
                     i.key(),
                 )
                 .await?

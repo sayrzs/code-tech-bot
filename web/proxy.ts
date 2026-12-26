@@ -1,7 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 
 const API = process.env.API_URL ?? "http://127.0.0.1:8080";
-const FORWARDED = /^\/(api|auth|lang|logout)(\/|$)/;
+const FORWARDED = /^\/(api|auth|lang|logout|t)(\/|$)/;
 
 export function proxy(request: NextRequest) {
   const { pathname, search } = request.nextUrl;

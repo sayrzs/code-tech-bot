@@ -1,14 +1,15 @@
 //! Stored conversations: capture, access and the files people download.
 use crate::{
-    App, Error, Lang, Result,
+    App, Error, Lang, Result, Text,
     discord::Upload,
-    iso8601, now,
+    invalid, iso8601, now,
     perms::{Guild, display_name},
     str_of,
     tickets::{Ticket, TicketType, message_text, reference, require_staff},
 };
 use base64::Engine;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{collections::HashMap, sync::LazyLock, time::Duration};
 
 const IMAGE_KINDS: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
@@ -133,7 +134,7 @@ impl Transcript {
         out
     }
 
-    fn html(&self, lang: Lang) -> String {
+    pub fn html(&self, lang: Lang) -> String {
         let title = format!("{} {:04}", escape(&self.kind), self.ticket.number);
         let (code, dir) = if lang == Lang::Ar {
             ("ar", "rtl")
@@ -141,7 +142,7 @@ impl Transcript {
             ("en", "ltr")
         };
         let mut out = format!(
-            "<!doctype html><html lang=\"{code}\" dir=\"{dir}\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\">\
+            "<!doctype html><html lang=\"{code}\" dir=\"{dir}\"><meta charset=\"utf-8\"><meta name=\"robots\" content=\"noindex\"><meta name=\"viewport\" content=\"width=device-width\">\
              <title>{title}</title><style>body{{margin:0;background:#0d1117;color:#dbe2ea;font:15px/1.55 system-ui,sans-serif}}\
              main{{max-width:760px;margin:auto;padding:32px 20px}}h1{{font-size:24px}}dl{{background:#161b22;border-radius:14px;padding:16px 20px}}\
              dt,time{{color:#8b98a7;font-size:13px}}dd{{margin:0 0 10px;white-space:pre-line}}article{{padding:10px 0;border-top:1px solid #222a35}}\
@@ -177,6 +178,10 @@ impl Transcript {
         }
         out + "</main></html>"
     }
+}
+
+fn token_hash(token: &str) -> Vec<u8> {
+    Sha256::digest(token.as_bytes()).to_vec()
 }
 
 fn files(message: &Value) -> impl Iterator<Item = &str> {
@@ -267,8 +272,20 @@ impl App {
                 complete = false;
             }
         }
-        if let Ok(user) = self.discord.user(&ticket.opener_id).await {
-            people.insert(ticket.opener_id.clone(), display_name(&user));
+        // Names the messages mention without carrying them, such as staff who replied through the bot.
+        let mut unknown: Vec<String> = Vec::new();
+        for line in &lines {
+            for tail in str_of(line, "content").split("<@").skip(1) {
+                let id: String = tail.chars().take_while(char::is_ascii_digit).collect();
+                if !id.is_empty() && !people.contains_key(&id) && !unknown.contains(&id) {
+                    unknown.push(id);
+                }
+            }
+        }
+        for id in unknown.into_iter().take(20) {
+            if let Ok(user) = self.discord.user(&id).await {
+                people.insert(id, display_name(&user));
+            }
         }
         for line in &mut lines {
             line["content"] = json!(readable(str_of(line, "content"), &people));
@@ -332,6 +349,86 @@ impl App {
                 .collect(),
             ticket,
         })
+    }
+
+    /// A link that shows this conversation to anyone who has it. Only its hash is stored, so it
+    /// can be shown once.
+    pub async fn share_transcript(
+        &self,
+        guild: &str,
+        id: i64,
+        actor: &str,
+        days: i64,
+    ) -> Result<String> {
+        if !(1..=30).contains(&days) {
+            return Err(invalid("Choose 1 to 30 days.", "اختر من 1 إلى 30 يوما."));
+        }
+        let (ticket, kind, _) = self.team_ticket(guild, id, actor).await?;
+        if ticket.status == "open" {
+            self.snapshot_transcript(&ticket, &kind, false).await?;
+        }
+        let number = reference(ticket.number);
+        self.stored_transcript(ticket).await?;
+        let token = format!(
+            "{:032x}{:032x}",
+            rand::random::<u128>(),
+            rand::random::<u128>()
+        );
+        sqlx::query("INSERT INTO transcript_links VALUES ($1,$2,$3,$4)")
+            .bind(token_hash(&token))
+            .bind(id)
+            .bind(actor)
+            .bind(now() + days * 86_400)
+            .execute(&self.db)
+            .await?;
+        self.audit(guild, actor, "ticket.shared", &number).await?;
+        self.ticket_event(
+            id,
+            actor,
+            Text::new("public link made by", "أنشأ رابطا عاما"),
+        )
+        .await?;
+        Ok(format!("{}/t/{token}", self.dashboard_url))
+    }
+
+    pub async fn unshare_transcript(&self, guild: &str, id: i64, actor: &str) -> Result<()> {
+        self.team_ticket(guild, id, actor).await?;
+        sqlx::query("DELETE FROM transcript_links WHERE ticket_id=$1")
+            .bind(id)
+            .execute(&self.db)
+            .await?;
+        self.ticket_event(
+            id,
+            actor,
+            Text::new("public links removed by", "ألغى الروابط العامة"),
+        )
+        .await
+    }
+
+    /// Links that still work.
+    pub async fn shared_links(&self, id: i64) -> Result<i64> {
+        Ok(sqlx::query_scalar(
+            "SELECT count(*) FROM transcript_links WHERE ticket_id=$1 AND expires_at > $2",
+        )
+        .bind(id)
+        .bind(now())
+        .fetch_one(&self.db)
+        .await?)
+    }
+
+    /// The page behind a public link.
+    pub async fn shared_transcript(&self, token: &str) -> Result<String> {
+        let ticket: Ticket = sqlx::query_as(
+            "SELECT t.* FROM tickets t JOIN transcript_links l ON l.ticket_id=t.id
+             WHERE l.token_hash=$1 AND l.expires_at > $2",
+        )
+        .bind(token_hash(token))
+        .bind(now())
+        .fetch_optional(&self.db)
+        .await?
+        .ok_or(Error::NotFound)?;
+        let lang = self.lang(&ticket.guild_id).await?;
+        Ok(self.stored_transcript(ticket).await?.html(lang))
     }
 
     /// The transcript, for staff who may handle the ticket or its opener. Access is logged.

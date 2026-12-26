@@ -8,7 +8,8 @@ import { cn } from "@/lib/utils";
 
 type Outcome = "ok" | "conflict" | "error";
 type Notice = { id: number; text: string; bad: boolean; retry?: () => void };
-type Done = (outcome: Outcome, revision?: number) => void;
+type Result = { ok?: string; error?: string; revision?: number; url?: string };
+type Done = (outcome: Outcome, result?: Result) => void;
 type Run = (path: string, body: URLSearchParams | FormData, onDone?: Done) => Promise<Outcome>;
 
 const ActionContext = createContext<Run>(async () => "error");
@@ -22,18 +23,18 @@ export function ActionProvider({ csrf, children }: { csrf: string; children: Rea
 
   const run: Run = useCallback(
     async (path, body, onDone) => {
-      const finish = (outcome: Outcome, text: string, retry?: () => void, revision?: number) => {
+      const finish = (outcome: Outcome, text: string, retry?: () => void, result?: Result) => {
         setNotice({ id: Date.now(), text, bad: outcome !== "ok", retry });
-        onDone?.(outcome, revision);
+        onDone?.(outcome, result);
         return outcome;
       };
       if (body instanceof FormData) body.set("csrf", csrf);
       try {
         const response = await fetch(path, { method: "POST", body, headers: { "x-csrf-token": csrf } });
-        const result = (await response.json().catch(() => ({}))) as { ok?: string; error?: string; revision?: number };
+        const result = (await response.json().catch(() => ({}))) as Result;
         if (response.ok) {
           router.refresh();
-          return finish("ok", result.ok ?? t("Done.", "تم."), undefined, result.revision);
+          return finish("ok", result.ok ?? t("Done.", "تم."), undefined, result);
         }
         const fallback = t("That did not work.", "لم ينجح ذلك.");
         if (response.status === 401) return finish("error", t("Your session ended. Sign in again.", "انتهت جلستك. سجل الدخول مجددا."));
@@ -88,6 +89,7 @@ type ActionFormProps = {
   /** Warn before leaving with unsaved edits. */
   guards?: boolean;
   upload?: boolean;
+  onSaved?: (result: Result) => void;
   className?: string;
   children: ReactNode;
 };
@@ -96,7 +98,7 @@ const Touch = createContext<() => void>(() => {});
 /** For controls that are not native inputs: tells the form it has unsaved edits. */
 export const useTouch = () => useContext(Touch);
 
-export function ActionForm({ path, hidden, revision, clears, guards, upload, className, children }: ActionFormProps) {
+export function ActionForm({ path, hidden, revision, clears, guards, upload, onSaved, className, children }: ActionFormProps) {
   const run = useAction();
   const [busy, setBusy] = useState(false);
   const [dirty, setDirty] = useState(false);
@@ -128,7 +130,8 @@ export function ActionForm({ path, hidden, revision, clears, guards, upload, cla
       if (outcome !== "ok") return;
       setDirty(false);
       // Carry on from our own save at once; waiting for the reload made the next save look stale.
-      if (base !== undefined) setBase(saved ?? base + 1);
+      if (base !== undefined) setBase(saved?.revision ?? base + 1);
+      onSaved?.(saved ?? {});
       if (clears) setRound((n) => n + 1);
     });
     setBusy(false);

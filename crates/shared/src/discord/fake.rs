@@ -213,6 +213,51 @@ impl Discord for Fake {
         }
         Ok(body)
     }
+    async fn create_thread(&self, channel: &str, mut body: Value, _reason: &str) -> Result<Value> {
+        let mut state = self.call("create_thread", channel.into())?;
+        let id = state.id();
+        body["id"] = json!(id);
+        body["guild_id"] = state.channels.get(channel).ok_or_else(gone)?["guild_id"].clone();
+        body["parent_id"] = json!(channel);
+        body["people"] = json!([BOT]);
+        state.channels.insert(id, body.clone());
+        if std::mem::take(&mut state.lose_create_response) {
+            return Err(Error::Discord(tidewire::Error::Disconnected));
+        }
+        Ok(body)
+    }
+    async fn active_threads(&self, guild: &str) -> Result<Vec<Value>> {
+        let state = self.call("active_threads", guild.into())?;
+        Ok(state
+            .channels
+            .values()
+            .filter(|c| c["type"] == 12 && c["guild_id"] == guild)
+            .cloned()
+            .collect())
+    }
+    async fn thread_members(&self, thread: &str) -> Result<Vec<Value>> {
+        let state = self.call("thread_members", thread.into())?;
+        let target = state.channels.get(thread).ok_or_else(gone)?;
+        let guild = str_of(target, "guild_id").to_owned();
+        Ok(target["people"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(|id| json!({"user_id": id, "member": state.members.get(&(guild.clone(), id.to_owned()))}))
+            .collect())
+    }
+    async fn set_thread_member(&self, thread: &str, user: &str, inside: bool) -> Result<()> {
+        let mut state = self.call("set_thread_member", format!("{thread} {user} {inside}"))?;
+        let people = state.channels.get_mut(thread).ok_or_else(gone)?["people"]
+            .as_array_mut()
+            .ok_or_else(gone)?;
+        people.retain(|id| id != user);
+        if inside {
+            people.push(json!(user));
+        }
+        Ok(())
+    }
     async fn update_channel(&self, channel: &str, body: Value, _reason: &str) -> Result<()> {
         let mut state = self.call("update_channel", channel.into())?;
         let target = state.channels.get_mut(channel).ok_or_else(gone)?;

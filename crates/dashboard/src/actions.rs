@@ -14,6 +14,7 @@ use guild_shared::{
     invalid,
     moderation::{Kind, Sanction},
     protection::Windows,
+    rules::RuleInput,
     settings::{self, module},
     snowflake,
     tickets::TypeInput,
@@ -102,9 +103,9 @@ pub async fn action(
 ) -> Result<Response, Reject> {
     let f = Fields::parse(&body);
     let need = match name.split('.').next().unwrap_or_default() {
-        "ticket" => Need::Support,
+        "ticket" | "duty" => Need::Support,
         "reply" | "block" => Need::Manage,
-        "type" | "panel" => Need::Manage,
+        "type" | "panel" | "rule" => Need::Manage,
         "case" => Need::Moderate,
         "report" | "appeal" => Need::Moderate,
         "automod" => Need::Manage,
@@ -124,7 +125,7 @@ pub async fn action(
         "ticket.claim" | "ticket.release" | "ticket.transfer" | "ticket.close"
         | "ticket.reopen" | "ticket.delete" | "ticket.add" | "ticket.remove" | "ticket.rename"
         | "ticket.priority" | "ticket.note" | "ticket.reply" | "ticket.ask" | "ticket.move"
-        | "ticket.merge" | "ticket.tags" => {
+        | "ticket.merge" | "ticket.tags" | "ticket.share" | "ticket.unshare" => {
             let id = f.int("id")?;
             // The service checks the ticket's own team again against live roles.
             let ticket = app.ticket(g, id).await?;
@@ -165,6 +166,12 @@ pub async fn action(
                 }
                 "ticket.move" => app.move_ticket(g, id, u, f.int("type")?).await?,
                 "ticket.merge" => app.merge_ticket(g, id, u, f.int("into")?).await?,
+                "ticket.share" => {
+                    let url = app.share_transcript(g, id, u, f.int("days")?).await?;
+                    let message = language(&headers).t("Link made.", "أنشئ الرابط.");
+                    return Ok(Json(serde_json::json!({"ok": message, "url": url})).into_response());
+                }
+                "ticket.unshare" => app.unshare_transcript(g, id, u).await?,
                 "ticket.tags" => app.set_tags(g, id, u, f.get("tags")).await?,
                 "ticket.reopen" => app.reopen_ticket(g, id, u).await?,
                 "ticket.add" => {
@@ -182,6 +189,20 @@ pub async fn action(
                 }
             }
         }
+        "duty.set" => app.set_duty(g, u, f.get("on") == "true").await?,
+        "rule.save" => {
+            let input = RuleInput {
+                type_id: f.int("type")?,
+                words: f.get("words").into(),
+                channels: f.all("channels").to_vec(),
+                action: f.get("action").into(),
+                priority: optional(f.get("priority")).and_then(|p| p.parse().ok()),
+                tag: f.get("tag").into(),
+                enabled: f.get("enabled") == "on",
+            };
+            app.save_rule(g, u, existing(&f)?, input).await?;
+        }
+        "rule.delete" => app.delete_rule(g, u, f.int("id")?).await?,
         "reply.save" => app.save_reply(g, u, f.get("name"), f.get("body")).await?,
         "reply.delete" => app.delete_reply(g, u, f.int("id")?).await?,
         "block.add" => {
@@ -228,6 +249,8 @@ pub async fn action(
                     low_rating: f.int("low_rating")? as i32,
                     delete_hours: f.int("delete_hours")? as i32,
                     anonymous: f.get("anonymous") == "on",
+                    thread_channel: optional(f.get("thread_channel")).map(str::to_owned),
+                    auto_assign: f.get("auto_assign") == "on",
                 },
             };
             app.save_ticket_type(g, u, existing(&f)?, input).await?;

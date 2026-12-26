@@ -48,7 +48,7 @@ export type Ticket = {
 };
 export type Reply = { id: number; name: string; body: string };
 export type Tickets = {
-  list: Ticket[]; types: { id: number; name: string }[]; names: Names; manage: boolean; replies: Reply[]; days: number;
+  list: Ticket[]; types: { id: number; name: string }[]; names: Names; manage: boolean; replies: Reply[]; days: number; duty: string[]; me: string;
   team: { opened: number; closed: number; reopened: number; response: number | null; response_slow: number | null; resolution: number | null; rating: number | null; ratings: number; satisfied: number };
   stats: { user: string; claimed: number; closed: number; rating: number | null; ratings: number; response: number | null }[];
   blocks: { user: string; reason: string; at: number }[];
@@ -56,7 +56,7 @@ export type Tickets = {
 export type TicketDetail = {
   id: number; number: number; status: string; priority: number; type: string; at: number; opener: string; claimed_by: string | null;
   answers: [string, string][]; close_reason: string | null; rating: number | null; rating_comment: string | null; participants: string[];
-  waiting: "staff" | "member"; tags: string[]; closed_by: string | null; asked: boolean; close_due: number | null; reopened: number;
+  waiting: "staff" | "member"; tags: string[]; closed_by: string | null; asked: boolean; thread: boolean; links: number; close_due: number | null; reopened: number;
   types: { id: number; name: string }[]; past: { id: number; number: number; status: string; at: number; rating: number | null }[];
   messages: { id: string; bot: boolean; at: string; author: string; text: string; files: number }[] | null; names: Names;
   notes: { author: string; body: string; at: number }[]; events: { actor: string; text: string; at: number }[]; replies: Reply[];
@@ -69,10 +69,11 @@ export type TicketType = {
 export type TypeOptions = {
   claim_mode: string; welcome: string; channel_name: string; ping: boolean; hours_from: string; hours_to: string; utc_offset: number; days: number[];
   hours_strict: boolean; member_close: boolean; close_on_leave: boolean; dm: boolean; save_transcript: boolean; keep_images: boolean;
-  review_channel: string | null; low_rating: number; delete_hours: number; anonymous: boolean;
+  review_channel: string | null; low_rating: number; delete_hours: number; anonymous: boolean; thread_channel: string | null; auto_assign: boolean;
 };
 export type Panel = { id: number; revision: number; title: string; body: string; accent: number; types: number[]; channel: string; buttons: boolean };
-export type Panels = { form: Form; types: TicketType[]; panels: Panel[]; picks: Picks };
+export type Panels = { form: Form; types: TicketType[]; panels: Panel[]; rules: KeywordRule[]; picks: Picks };
+export type KeywordRule = { id: number; type_id: number; words: string[]; channels: string[]; action: string; priority: number | null; tag: string; enabled: boolean; revision: number };
 export type Cases = { list: Case[]; names: Names; key: string };
 export type Reports = {
   names: Names;

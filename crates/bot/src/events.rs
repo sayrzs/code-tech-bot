@@ -36,6 +36,7 @@ pub async fn dispatch(app: &App, windows: &Windows, name: &str, data: &Value) ->
                 str_of(&data["author"], "id"),
             )
             .await?;
+            app.screen_keywords(data).await?;
             app.award_xp(data).await?;
         }
         "GUILD_MEMBER_ADD" => {
@@ -52,6 +53,7 @@ pub async fn dispatch(app: &App, windows: &Windows, name: &str, data: &Value) ->
             let (guild, user) = (str_of(data, "guild_id"), str_of(&data["user"], "id"));
             member_log(app, guild, user, false).await?;
             app.send_welcome(guild, user, false).await?;
+            app.set_duty(guild, user, false).await?;
             app.release_lost_claims(guild, user).await?;
             app.close_after_leaving(guild, user).await?;
         }
@@ -60,7 +62,7 @@ pub async fn dispatch(app: &App, windows: &Windows, name: &str, data: &Value) ->
                 .await?
         }
         "GUILD_AUDIT_LOG_ENTRY_CREATE" => app.audit_entry(windows, data).await?,
-        "CHANNEL_DELETE" => {
+        "CHANNEL_DELETE" | "THREAD_DELETE" => {
             app.ticket_channel_deleted(str_of(data, "guild_id"), str_of(data, "id"))
                 .await?
         }

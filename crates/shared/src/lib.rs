@@ -11,6 +11,7 @@ pub mod perms;
 pub mod protection;
 pub mod questions;
 pub mod render;
+pub mod rules;
 pub mod settings;
 pub mod tickets;
 pub mod transcripts;

@@ -17,6 +17,11 @@ pub trait Discord: Send + Sync {
     async fn user(&self, user: &str) -> Result<Value>;
     async fn create_channel(&self, guild: &str, body: Value, reason: &str) -> Result<Value>;
     async fn update_channel(&self, channel: &str, body: Value, reason: &str) -> Result<()>;
+    async fn create_thread(&self, channel: &str, body: Value, reason: &str) -> Result<Value>;
+    async fn active_threads(&self, guild: &str) -> Result<Vec<Value>>;
+    /// Everyone in a thread, each with their `member` data.
+    async fn thread_members(&self, thread: &str) -> Result<Vec<Value>>;
+    async fn set_thread_member(&self, thread: &str, user: &str, inside: bool) -> Result<()>;
     async fn delete_channel(&self, channel: &str, reason: &str) -> Result<()>;
     async fn set_overwrite(&self, channel: &str, id: &str, body: Value, reason: &str)
     -> Result<()>;
@@ -97,6 +102,33 @@ impl Discord for Http {
     }
     async fn update_channel(&self, channel: &str, body: Value, reason: &str) -> Result<()> {
         done(Http::update_channel(self, channel).json(body), reason).await
+    }
+    async fn create_thread(&self, channel: &str, body: Value, reason: &str) -> Result<Value> {
+        Ok(Http::create_thread(self, channel)
+            .json(body)
+            .reason(reason)
+            .send()
+            .await?)
+    }
+    async fn active_threads(&self, guild: &str) -> Result<Vec<Value>> {
+        let found = self.get_active_guild_threads(guild).send().await?;
+        Ok(found["threads"].as_array().cloned().unwrap_or_default())
+    }
+    async fn thread_members(&self, thread: &str) -> Result<Vec<Value>> {
+        list(
+            self.list_thread_members(thread)
+                .query("with_member", true)
+                .query("limit", 100),
+        )
+        .await
+    }
+    async fn set_thread_member(&self, thread: &str, user: &str, inside: bool) -> Result<()> {
+        let request = if inside {
+            self.add_thread_member(thread, user)
+        } else {
+            self.delete_thread_member(thread, user)
+        };
+        Ok(request.discard().await?)
     }
     async fn delete_channel(&self, channel: &str, reason: &str) -> Result<()> {
         done(Http::delete_channel(self, channel), reason).await

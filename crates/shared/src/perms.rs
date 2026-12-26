@@ -16,6 +16,9 @@ pub const ATTACH_FILES: u64 = 1 << 15;
 pub const READ_MESSAGE_HISTORY: u64 = 1 << 16;
 pub const MANAGE_ROLES: u64 = 1 << 28;
 pub const MANAGE_WEBHOOKS: u64 = 1 << 29;
+pub const MENTION_EVERYONE: u64 = 1 << 17;
+pub const MANAGE_THREADS: u64 = 1 << 34;
+pub const CREATE_PRIVATE_THREADS: u64 = 1 << 36;
 pub const SEND_MESSAGES_IN_THREADS: u64 = 1 << 38;
 pub const MODERATE_MEMBERS: u64 = 1 << 40;
 
@@ -29,8 +32,11 @@ pub const PRIVILEGED: u64 = KICK_MEMBERS
     | MANAGE_ROLES
     | MANAGE_WEBHOOKS
     | MODERATE_MEMBERS
-    | 1 << 17 // mention everyone
+    | MENTION_EVERYONE
     | 1 << 27; // manage nicknames
+
+/// Only for ticket types that open private threads.
+pub const THREAD_NEEDS: u64 = CREATE_PRIVATE_THREADS | MANAGE_THREADS | SEND_MESSAGES_IN_THREADS;
 
 pub const BOT_NEEDS: &[(u64, &str)] = &[
     (VIEW_CHANNEL, "View Channels"),

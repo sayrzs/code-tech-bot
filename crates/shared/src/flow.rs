@@ -44,6 +44,10 @@ pub struct TypeOptions {
     pub low_rating: i32,
     /// Delete the channel this long after closing. 0 keeps it.
     pub delete_hours: i32,
+    /// Open tickets as private threads in this channel instead of as channels.
+    pub thread_channel: Option<String>,
+    /// Give new tickets to someone on duty.
+    pub auto_assign: bool,
     /// Staff replies sent through the bot do not name the sender.
     pub anonymous: bool,
 }
@@ -68,6 +72,8 @@ impl Default for TypeOptions {
             review_channel: None,
             low_rating: 2,
             delete_hours: 0,
+            thread_channel: None,
+            auto_assign: false,
             anonymous: false,
         }
     }
@@ -92,6 +98,13 @@ impl TypeOptions {
             return Err(invalid(
                 "Enter both support hours, such as 09:00 and 17:00.",
                 "أدخل وقتي الدعم كاملين، مثل 09:00 و17:00.",
+            ));
+        }
+        // Discord has no permissions per thread, so a claim there cannot shut the team out.
+        if self.thread_channel.is_some() && self.claim_mode != "open" {
+            return Err(invalid(
+                "In threads the whole team can always reply. Choose that for claims, or use channels.",
+                "في الثريدات يمكن للفريق كله الرد دائما. اختر ذلك للاستلام أو استخدم القنوات.",
             ));
         }
         self.days.sort_unstable();
@@ -218,7 +231,7 @@ impl App {
         drop: &[String],
         mut change: Value,
     ) -> Result<()> {
-        let Some(channel) = ticket.channel_id.as_deref() else {
+        let Some(channel) = ticket.channel_id.as_deref().filter(|_| !ticket.thread) else {
             return Ok(());
         };
         let guild = Guild::load(self, &ticket.guild_id).await?;
@@ -259,7 +272,13 @@ impl App {
         if done.rows_affected() == 0 {
             return Ok(false);
         }
-        if kind.options.claim_mode != "open" {
+        if let (true, Some(agent), Some(thread)) = (ticket.thread, to, ticket.channel_id.as_deref())
+        {
+            // They may not have joined yet. Posting in the thread still works if this fails.
+            if let Err(error) = self.discord.set_thread_member(thread, agent, true).await {
+                tracing::warn!(guild = ticket.guild_id, %error, "assignee not added to thread");
+            }
+        } else if kind.options.claim_mode != "open" {
             let next = Ticket {
                 claimed_by: to.map(str::to_owned),
                 ..ticket.clone()
@@ -289,6 +308,12 @@ impl App {
             return Err(invalid(
                 "Choose a different enabled ticket type.",
                 "اختر نوع تذكرة آخر مفعلا.",
+            ));
+        }
+        if ticket.thread || target.options.thread_channel.is_some() {
+            return Err(invalid(
+                "Discord cannot move tickets into or out of threads.",
+                "لا يستطيع ديسكورد نقل التذاكر من الثريدات أو إليها.",
             ));
         }
         // The assignee keeps the ticket only if the new team includes them.
@@ -589,7 +614,7 @@ impl App {
 
 /// The support roles as a trailing mention line, when the type wants a ping.
 pub(crate) fn mentions(kind: &TicketType) -> String {
-    if !kind.options.ping {
+    if !kind.pings() {
         return String::new();
     }
     let roles: Vec<String> = kind
@@ -601,11 +626,7 @@ pub(crate) fn mentions(kind: &TicketType) -> String {
 }
 
 pub(crate) fn allow_ping(card: &mut Value, kind: &TicketType, user: Option<&str>) {
-    let roles: &[String] = if kind.options.ping {
-        &kind.staff_roles
-    } else {
-        &[]
-    };
+    let roles: &[String] = if kind.pings() { &kind.staff_roles } else { &[] };
     let users: Vec<&str> = user.into_iter().collect();
     card["allowed_mentions"] = json!({"parse": [], "roles": roles, "users": users});
 }

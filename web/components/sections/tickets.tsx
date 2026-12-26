@@ -32,6 +32,9 @@ export function Tickets({ guild, data, query }: { guild: string; data: Data; que
       <Title
         action={
           <div className="flex flex-wrap items-center gap-2">
+            <ActionForm path={`/api/guilds/${guild}/actions/duty.set`} hidden={{ on: String(!data.duty.includes(data.me)) }}>
+              <button className="btn" title={t("People on duty are given new tickets in turn", "توزع التذاكر الجديدة على من في المناوبة")}><span aria-hidden className={cn("size-2 rounded-full", data.duty.includes(data.me) ? "bg-brand" : "bg-foreground/25")} />{data.duty.includes(data.me) ? t("On duty", "في المناوبة") : t("Go on duty", "ابدأ المناوبة")}</button>
+            </ActionForm>
             <HaloToggleGroup
               value={query.status || "all"} onValueChange={(status) => go({ status: status === "all" ? "" : status })}
               items={[{ value: "all", label: t("All", "الكل") }, { value: "open", label: t("Open", "مفتوحة") }, { value: "closed", label: t("Closed", "مغلقة") }]}
@@ -67,6 +70,7 @@ export function Tickets({ guild, data, query }: { guild: string; data: Data; que
         >
           <HaloToggleGroup className="mb-6" value={String(data.days)} onValueChange={(days) => go({ days })} items={["7", "30", "90"].map((value) => ({ value, label: `${value} ${t("days", "يوما")}` }))} />
           <Performance team={data.team} />
+          {data.duty.length > 0 && <p className="mb-5 flex flex-wrap items-center gap-x-4 gap-y-2 text-sm"><span className="text-muted-foreground">{t("On duty now", "في المناوبة الآن")}</span>{data.duty.map((user) => <Person key={user} id={user} names={data.names} />)}</p>}
           {data.stats.length === 0 ? <Empty>{t("Nobody handled a ticket in this period.", "لم يتول أحد تذكرة في هذه الفترة.")}</Empty> : (
             <Table head={[t("Member", "العضو"), t("Claimed", "المستلمة"), t("Closed", "المغلقة"), t("Rating", "التقييم"), t("First response", "أول رد")]}>
               {data.stats.map((s) => (

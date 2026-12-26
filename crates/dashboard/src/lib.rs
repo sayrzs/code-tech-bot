@@ -408,10 +408,22 @@ async fn headers_and_errors(State(web): State<Web>, request: Request, next: Next
     let fixed = [
         (
             header::CONTENT_SECURITY_POLICY,
-            "default-src 'none'; frame-ancestors 'none'",
+            if path.starts_with("/t/") {
+                // A finished page with its own styles and embedded pictures, and no scripts.
+                "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+            } else {
+                "default-src 'none'; frame-ancestors 'none'"
+            },
         ),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-        (header::REFERRER_POLICY, "same-origin"),
+        (
+            header::REFERRER_POLICY,
+            if path.starts_with("/t/") {
+                "no-referrer"
+            } else {
+                "same-origin"
+            },
+        ),
     ];
     let headers = response.headers_mut();
     for (name, value) in fixed {
@@ -434,6 +446,7 @@ pub fn router(web: Web) -> Router {
         .route("/auth/discord", get(auth::login))
         .route("/auth/discord/callback", get(auth::callback))
         .route("/logout", post(auth::logout))
+        .route("/t/{token}", get(api::shared))
         .route("/api/site", get(api::site))
         .route("/api/appeals", get(api::appeals).post(actions::appeal))
         .route("/api/guilds", get(api::servers))
@@ -484,5 +497,5 @@ pub const INVITE_PERMISSIONS: u64 = {
         bits |= perms::BOT_NEEDS[i].0;
         i += 1;
     }
-    bits
+    bits | perms::THREAD_NEEDS
 };

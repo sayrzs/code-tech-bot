@@ -179,6 +179,14 @@ Each ticket type has its own tabs in the dashboard under Ticket panels:
 
 Staff can move a ticket to another type, merge a duplicate by the same member, open one for a member, tag it, and ask the member to confirm it is solved. When an assignee loses the support role, their tickets return to the queue.
 
+Tickets can open as private threads in a channel you choose. The bot then needs Create Private Threads, Manage Threads and Send Messages in Threads, and the support roles must be mentionable (or the bot needs Mention Everyone), because the mention is what lets the team in. Discord has no permissions per thread, so claims there never hide a ticket. Add people with `/ticket add`: anyone else who is not staff is removed within a few minutes, which needs the Server Members intent.
+
+Staff turn `/ticket duty` on to receive new tickets of the types that assign automatically; the person with the fewest open tickets is next.
+
+Keyword rules watch chat for whole words or phrases and offer or open a ticket. They also set a priority or tag on new tickets. Watching chat needs the Message Content intent.
+
+A public transcript link lets anyone who has it read one conversation, without staff notes, for 1 to 30 days. Only a hash of the link is stored, and staff can turn links off at any time.
+
 Transcripts download as HTML, text or Markdown and never include staff notes. Copies of images are kept only if the type asks for it, up to 3 MB each and 6 MB per ticket. To mention support roles that are not mentionable, the bot needs Mention Everyone.
 
 ## Behaviour worth knowing
