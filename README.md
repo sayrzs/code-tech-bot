@@ -13,7 +13,7 @@ Screenshots show the demo server with sample data. More are in [docs/screenshots
 ## Requirements
 
 - Rust stable (edition 2024), Node.js 22
-- PostgreSQL 16 or newer, Redis 7 (optional)
+- PostgreSQL 16 or newer. Redis is optional
 - Read access to the private `sayrzs/discord-library` repository. Cargo uses your Git credentials (`.cargo/config.toml`). CI needs a `CORDFORGE_TOKEN` repository secret.
 
 ## Discord application setup
@@ -33,21 +33,39 @@ Copy `.env.example` to `.env` (ignored by Git) and fill it in. The binary reads 
 set -a; . ./.env; set +a
 ```
 
+Two are required:
+
 | Variable | Meaning |
 | --- | --- |
-| `DISCORD_TOKEN` | Bot token |
-| `APPLICATION_ID` | Application ID. Registration refuses to run if it does not match the token |
-| `DISCORD_CLIENT_SECRET` | OAuth2 client secret |
-| `DISCORD_REDIRECT_URI` | Exactly the redirect registered above |
-| `GUILD_ID` | Test server for `register-guild` and `check` |
-| `DASHBOARD_URL` | Public origin, for example `https://desk.example.com`. Writes from other origins are refused. Cookies are `Secure` when it starts with `https://` |
-| `DATABASE_URL` | PostgreSQL connection string |
-| `REDIS_URL` | Optional |
-| `SESSION_SECRET` | At least 32 random characters (`openssl rand -hex 32`). Changing it signs everyone out |
-| `HOST`, `PORT` | Listen address of `guild-desk`, default `127.0.0.1:8080`. Keep it private; the site forwards to it |
-| `API_URL` | Where the site finds `guild-desk`, default `http://127.0.0.1:8080` |
-| `RUST_LOG` | Log filter, default `info` |
-| `SHARD_COUNT`, `SHARD_IDS` | Leave empty for automatic sharding. To split across processes, give the total and this process's IDs (`0,1`) |
+| `DISCORD_TOKEN` | Bot token. The application and bot ID are read from it |
+| `OWNER_ID` | Your Discord user ID. The bot messages you when it starts, with anything that is not set up. It gives no extra access |
+
+Set these for a real deployment:
+
+| Variable | Without it |
+| --- | --- |
+| `DISCORD_CLIENT_SECRET` | The bot and the public pages run, but nobody can sign in to the dashboard |
+| `DASHBOARD_URL` | `http://localhost:3000`. Use your public address, for example `https://desk.example.com`. Writes from other origins are refused, and cookies are `Secure` when it starts with `https://` |
+| `DATABASE_URL` | `postgres://postgres@localhost/guild_desk`, created on first start |
+
+Everything else can be left out:
+
+| Variable | Default |
+| --- | --- |
+| `REDIS_URL` | None. Only useful to share rate limits and cooldowns between several processes |
+| `SHARD_COUNT`, `SHARD_IDS` | Automatic. To split across processes, give the total and this process's IDs (`0,1`) |
+| `GUILD_ID` | None. The test server for `register-guild` and `check` |
+| `DISCORD_REDIRECT_URI` | `DASHBOARD_URL` followed by `/auth/discord/callback` |
+| `SESSION_SECRET` | Derived from the bot token, so resetting the token signs everyone out. Set at least 32 random characters to separate them |
+| `HOST`, `PORT` | `127.0.0.1:8080`, the address of `guild-desk`. Keep it private; the site forwards to it |
+| `API_URL` | `http://127.0.0.1:8080`, where the site finds `guild-desk` |
+| `RUST_LOG` | `info` |
+
+A local PostgreSQL that matches the default:
+
+```bash
+docker run -d --name guild-desk-db -p 127.0.0.1:5432:5432 -e POSTGRES_HOST_AUTH_METHOD=trust -v guild-desk:/var/lib/postgresql/data postgres:17
+```
 
 ## Build
 
@@ -70,7 +88,7 @@ cargo build --release --locked -p guild-dashboard
 ```
 
 ```bash
-./target/release/guild-desk register-guild
+./target/release/guild-desk register-global
 ```
 
 ```bash

@@ -128,6 +128,7 @@ pub async fn run(
     app: App,
     http: Http,
     sharding: Option<Sharding>,
+    (owner, missing): (String, Vec<&str>),
     shutdown: impl Future<Output = ()>,
 ) -> Result<()> {
     let intents = intents(&http).await?;
@@ -137,6 +138,10 @@ pub async fn run(
             .as_u64()
             .unwrap_or(1) as u32,
     };
+    // Before the first heartbeat, which is how it knows whether this is a quick restart.
+    if let Err(error) = greet_owner(&app, intents, &owner, missing).await {
+        tracing::warn!(%error, "owner not messaged; they need a server in common with the bot");
+    }
     let background = tokio::spawn(maintenance(app.clone(), intents, shards as i32));
     let windows = Arc::new(Windows::default());
     let (sender, mut events) = mpsc::channel::<Event>(1024);
@@ -178,23 +183,50 @@ pub async fn run(
     result
 }
 
-async fn application_id(http: &Http, configured: Option<&str>) -> Result<String> {
+/// The application this token belongs to.
+pub async fn application_id(http: &Http) -> Result<String> {
     let application = http.get_my_application().send().await?;
-    let id = application["id"]
+    Ok(application["id"]
         .as_str()
-        .ok_or(Error::Invalid("application ID"))?;
-    if configured.is_some_and(|c| c != id) {
-        return Err(Error::Invalid(
-            "APPLICATION_ID does not match the bot token",
-        ));
+        .ok_or(Error::Invalid("application ID"))?
+        .to_owned())
+}
+
+/// Tell the owner the bot is up and what is not set up. Quiet when it was running minutes ago,
+/// so a restart loop does not fill their inbox.
+pub async fn greet_owner(
+    app: &App,
+    intents: u64,
+    owner: &str,
+    mut missing: Vec<&str>,
+) -> guild_shared::Result<()> {
+    let last: Option<i64> = sqlx::query_scalar("SELECT heartbeat_at FROM bot_status WHERE id=1")
+        .fetch_optional(&app.db)
+        .await?;
+    if last.is_some_and(|at| now() - at < 600) {
+        return Ok(());
     }
-    Ok(id.to_owned())
+    if intents & MEMBERS == 0 {
+        missing.push(
+            "Server Members intent is off: welcome, automatic roles and anti-raid cannot work.",
+        );
+    }
+    if intents & CONTENT == 0 {
+        missing.push("Message Content intent is off: transcripts will be incomplete.");
+    }
+    let mut text = format!("**The bot is online.** Dashboard: {}", app.dashboard_url);
+    for line in missing {
+        text.push_str("\n- ");
+        text.push_str(line);
+    }
+    let card = cordforge::components::message(vec![cordforge::components::text(&text)])?;
+    app.discord.dm(owner, card).await
 }
 
 /// Upsert every command, read them back and report differences. Unrelated commands are kept.
 /// `guild` None registers globally.
-pub async fn register(http: &Http, configured: Option<&str>, guild: Option<&str>) -> Result<()> {
-    let app = application_id(http, configured).await?;
+pub async fn register(http: &Http, guild: Option<&str>) -> Result<()> {
+    let app = application_id(http).await?;
     let expected = manifest::manifest()?;
     for command in &expected {
         let request = match guild {
@@ -222,8 +254,8 @@ pub async fn register(http: &Http, configured: Option<&str>, guild: Option<&str>
 }
 
 /// GET requests only.
-pub async fn check(http: &Http, configured: Option<&str>, guild: Option<&str>) -> Result<()> {
-    let app = application_id(http, configured).await?;
+pub async fn check(http: &Http, guild: Option<&str>) -> Result<()> {
+    let app = application_id(http).await?;
     let me = http.get_my_user().send().await?;
     let gateway = http.get_bot_gateway().send().await?;
     println!(

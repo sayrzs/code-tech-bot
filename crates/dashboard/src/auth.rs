@@ -94,6 +94,32 @@ impl Provider for Discord {
     }
 }
 
+/// Stands in when no client secret is configured: the bot runs, nobody can sign in.
+pub struct SignInOff;
+
+fn sign_in_off<T>() -> Result<T> {
+    Err(Error::Denied(guild_shared::Text::new(
+        "Sign-in is not set up.",
+        "تسجيل الدخول غير مهيأ.",
+    )))
+}
+
+#[async_trait]
+impl Provider for SignInOff {
+    fn start(&self) -> Result<(String, Finish)> {
+        sign_in_off()
+    }
+    async fn guilds(&self, _: &str) -> Result<Vec<Value>> {
+        sign_in_off()
+    }
+    async fn refresh(&self, _: &str) -> Result<Tokens> {
+        sign_in_off()
+    }
+    async fn revoke(&self, _: &str) -> Result<()> {
+        Ok(())
+    }
+}
+
 pub(crate) fn random() -> String {
     format!(
         "{:032x}{:032x}",
