@@ -1,0 +1,40 @@
+[package]
+name = "guild-dashboard"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "guild-desk"
+path = "src/main.rs"
+
+[dependencies]
+guild-shared = { path = "../shared" }
+guild-bot = { path = "../bot" }
+cordforge.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+async-trait.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+rand.workspace = true
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json", "form", "query", "multipart"] }
+form_urlencoded = "1"
+maud = "0.28"
+sha2 = "0.11"
+aes-gcm = "0.11"
+
+[features]
+# The in-memory Discord and login provider, for tests and the screenshot server only.
+test-support = ["guild-shared/test-support"]
+
+[[example]]
+name = "demo"
+required-features = ["test-support"]
+
+[dev-dependencies]
+guild-dashboard = { path = ".", features = ["test-support"] }
+guild-shared = { path = "../shared", features = ["test-support"] }
+tower = { version = "0.5", features = ["util"] }
