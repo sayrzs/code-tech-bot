@@ -31,9 +31,17 @@ impl Kind {
         }
     }
     pub fn parse(code: &str) -> Option<Self> {
-        [Self::Warn, Self::Unwarn, Self::Timeout, Self::Untimeout, Self::Kick, Self::Ban, Self::Unban]
-            .into_iter()
-            .find(|k| k.code() == code)
+        [
+            Self::Warn,
+            Self::Unwarn,
+            Self::Timeout,
+            Self::Untimeout,
+            Self::Kick,
+            Self::Ban,
+            Self::Unban,
+        ]
+        .into_iter()
+        .find(|k| k.code() == code)
     }
     pub fn past(self) -> Text {
         match self {
@@ -115,19 +123,30 @@ pub struct Appeal {
 
 /// The explicit moderator policy: a configured role, or server management.
 pub async fn is_moderator(app: &App, guild: &str, member: &Member) -> Result<bool> {
-    Ok(member.manages_guild() || member.in_any(&app.settings(guild, "moderation").await?.list("moderator_roles")))
+    Ok(member.manages_guild()
+        || member.in_any(
+            &app.settings(guild, "moderation")
+                .await?
+                .list("moderator_roles"),
+        ))
 }
 
 pub async fn require_moderator(app: &App, guild: &str, member: &Member) -> Result<()> {
     if is_moderator(app, guild, member).await? {
         Ok(())
     } else {
-        Err(denied("You are not a moderator on this server.", "لست مشرفا في هذا الخادم."))
+        Err(denied(
+            "You are not a moderator on this server.",
+            "لست مشرفا في هذا الخادم.",
+        ))
     }
 }
 
 fn missing_permission() -> Error {
-    denied("You lack the Discord permission for that action.", "لا تملك صلاحية ديسكورد لهذا الإجراء.")
+    denied(
+        "You lack the Discord permission for that action.",
+        "لا تملك صلاحية ديسكورد لهذا الإجراء.",
+    )
 }
 
 fn random_ref() -> String {
@@ -136,7 +155,12 @@ fn random_ref() -> String {
 
 impl App {
     /// Every check for a sanction. Run when asked and again immediately before acting.
-    pub async fn authorize_sanction(&self, guild: &Guild, actor: &str, action: &Sanction) -> Result<()> {
+    pub async fn authorize_sanction(
+        &self,
+        guild: &Guild,
+        actor: &str,
+        action: &Sanction,
+    ) -> Result<()> {
         let actor = guild.require_member(self, actor).await?;
         if let Some(permission) = action.kind.permission() {
             if !actor.has(permission) {
@@ -148,18 +172,30 @@ impl App {
         }
         if action.kind == Kind::Unban {
             if !self.discord.is_banned(&guild.id, &action.target).await? {
-                return Err(denied("That user is not banned.", "هذا المستخدم غير محظور."));
+                return Err(denied(
+                    "That user is not banned.",
+                    "هذا المستخدم غير محظور.",
+                ));
             }
             return Ok(());
         }
         if matches!(action.kind, Kind::Timeout) && !(60..=28 * 86_400).contains(&action.seconds) {
-            return Err(invalid("A timeout lasts from 1 minute to 28 days.", "مدة الإسكات من دقيقة إلى 28 يوما."));
+            return Err(invalid(
+                "A timeout lasts from 1 minute to 28 days.",
+                "مدة الإسكات من دقيقة إلى 28 يوما.",
+            ));
         }
-        let protected = self.settings(&guild.id, "moderation").await?.list("protected_roles");
+        let protected = self
+            .settings(&guild.id, "moderation")
+            .await?
+            .list("protected_roles");
         match guild.member(self, &action.target).await? {
             Some(target) => {
                 if action.kind == Kind::Timeout && target.has(perms::ADMINISTRATOR) {
-                    return Err(denied("Administrators cannot be timed out.", "لا يمكن إسكات المسؤولين."));
+                    return Err(denied(
+                        "Administrators cannot be timed out.",
+                        "لا يمكن إسكات المسؤولين.",
+                    ));
                 }
                 guild.check_hierarchy(&actor, &target, &protected)
             }
@@ -170,11 +206,23 @@ impl App {
                 }
                 Ok(())
             }
-            None => Err(denied("That user is not a member of this server.", "هذا المستخدم ليس عضوا في الخادم.")),
+            None => Err(denied(
+                "That user is not a member of this server.",
+                "هذا المستخدم ليس عضوا في الخادم.",
+            )),
         }
     }
 
-    async fn insert_case(&self, guild: &str, kind: &str, actor: &str, target: &str, reason: &str, expires: Option<i64>, linked: Option<i64>) -> Result<Case> {
+    async fn insert_case(
+        &self,
+        guild: &str,
+        kind: &str,
+        actor: &str,
+        target: &str,
+        reason: &str,
+        expires: Option<i64>,
+        linked: Option<i64>,
+    ) -> Result<Case> {
         let number = self.next_number(guild, "case").await?;
         Ok(sqlx::query_as(
             "INSERT INTO cases (guild_id, number, public_ref, kind, actor_id, target_id, reason, status, created_at, expires_at, linked_case)
@@ -203,7 +251,13 @@ impl App {
             .ok_or(Error::NotFound)
     }
 
-    pub async fn cases(&self, guild: &str, target: Option<&str>, kind: Option<&str>, limit: i64) -> Result<Vec<Case>> {
+    pub async fn cases(
+        &self,
+        guild: &str,
+        target: Option<&str>,
+        kind: Option<&str>,
+        limit: i64,
+    ) -> Result<Vec<Case>> {
         Ok(sqlx::query_as(
             "SELECT * FROM cases WHERE guild_id=$1 AND ($2::text IS NULL OR target_id=$2)
              AND ($3::text IS NULL OR kind=$3) ORDER BY id DESC LIMIT $4",
@@ -216,7 +270,13 @@ impl App {
         .await?)
     }
 
-    fn case_card(&self, guild_name: &str, case: &Case, kind: Kind, lang: crate::Lang) -> Result<Value> {
+    fn case_card(
+        &self,
+        guild_name: &str,
+        case: &Case,
+        kind: Kind,
+        lang: crate::Lang,
+    ) -> Result<Value> {
         let mut body = format!(
             "## {} · {guild_name}\n{}: {}\n{}: {}",
             kind.past().get(lang),
@@ -233,34 +293,70 @@ impl App {
                 case.public_ref
             ));
         }
-        Ok(ui::message(vec![ui::container(vec![ui::text(&body)], None)])?)
+        Ok(ui::message(vec![ui::container(
+            vec![ui::text(&body)],
+            None,
+        )])?)
     }
 
     /// DM the target. A closed DM is recorded and never causes the action to be repeated.
     async fn notify(&self, guild: &Guild, case: &Case, kind: Kind) -> Result<()> {
-        if !self.settings(&guild.id, "moderation").await?.on("notify_targets") {
+        if !self
+            .settings(&guild.id, "moderation")
+            .await?
+            .on("notify_targets")
+        {
             return Ok(());
         }
         let lang = self.lang(&guild.id).await?;
-        match self.discord.dm(&case.target_id, self.case_card(guild.name(), case, kind, lang)?).await {
+        match self
+            .discord
+            .dm(
+                &case.target_id,
+                self.case_card(guild.name(), case, kind, lang)?,
+            )
+            .await
+        {
             Ok(()) => {
-                sqlx::query("UPDATE cases SET notified=true WHERE id=$1").bind(case.id).execute(&self.db).await?;
+                sqlx::query("UPDATE cases SET notified=true WHERE id=$1")
+                    .bind(case.id)
+                    .execute(&self.db)
+                    .await?;
             }
             Err(error) => tracing::info!(guild = guild.id, %error, "direct message not delivered"),
         }
         Ok(())
     }
 
-    pub async fn sanction(&self, guild_id: &str, actor: &str, action: Sanction, key: &str) -> Result<Case> {
+    pub async fn sanction(
+        &self,
+        guild_id: &str,
+        actor: &str,
+        action: Sanction,
+        key: &str,
+    ) -> Result<Case> {
         let reason = text_in(&action.reason, 1, 500)?;
         crate::snowflake(&action.target)?;
         let guild = Guild::load(self, guild_id).await?;
         self.authorize_sanction(&guild, actor, &action).await?;
         if !self.once(&format!("sanction:{key}")).await? {
-            return Err(denied("That request was already handled.", "تمت معالجة هذا الطلب من قبل."));
+            return Err(denied(
+                "That request was already handled.",
+                "تمت معالجة هذا الطلب من قبل.",
+            ));
         }
         let expires = (action.kind == Kind::Timeout).then(|| now() + action.seconds);
-        let mut case = self.insert_case(guild_id, action.kind.code(), actor, &action.target, &reason, expires, None).await?;
+        let mut case = self
+            .insert_case(
+                guild_id,
+                action.kind.code(),
+                actor,
+                &action.target,
+                &reason,
+                expires,
+                None,
+            )
+            .await?;
         let audit_reason = format!("Case {} by {actor}", case.number);
         let target = action.target.as_str();
         // A removed member can no longer be messaged, so tell them first.
@@ -271,20 +367,45 @@ impl App {
         let outcome = match action.kind {
             Kind::Warn | Kind::Unwarn => Ok(()),
             Kind::Timeout => {
-                let body = json!({"communication_disabled_until": iso8601(expires.unwrap_or_default())});
-                self.discord.update_member(guild_id, target, body, &audit_reason).await
+                let body =
+                    json!({"communication_disabled_until": iso8601(expires.unwrap_or_default())});
+                self.discord
+                    .update_member(guild_id, target, body, &audit_reason)
+                    .await
             }
             Kind::Untimeout => {
-                self.discord.update_member(guild_id, target, json!({"communication_disabled_until": null}), &audit_reason).await
+                self.discord
+                    .update_member(
+                        guild_id,
+                        target,
+                        json!({"communication_disabled_until": null}),
+                        &audit_reason,
+                    )
+                    .await
             }
             Kind::Kick => self.discord.kick(guild_id, target, &audit_reason).await,
-            Kind::Ban => self.discord.ban(guild_id, target, action.seconds.clamp(0, 604_800) as u32, &audit_reason).await,
+            Kind::Ban => {
+                self.discord
+                    .ban(
+                        guild_id,
+                        target,
+                        action.seconds.clamp(0, 604_800) as u32,
+                        &audit_reason,
+                    )
+                    .await
+            }
             Kind::Unban => self.discord.unban(guild_id, target, &audit_reason).await,
         };
         let (status, detail) = match &outcome {
             Ok(()) => ("succeeded", String::new()),
-            Err(Error::Discord(e @ (cordforge::Error::Disconnected | cordforge::Error::Http(_)))) => {
-                if self.sanction_applied(guild_id, target, action.kind).await.unwrap_or(false) {
+            Err(Error::Discord(
+                e @ (cordforge::Error::Disconnected | cordforge::Error::Http(_)),
+            )) => {
+                if self
+                    .sanction_applied(guild_id, target, action.kind)
+                    .await
+                    .unwrap_or(false)
+                {
                     ("succeeded", "confirmed after a lost response".to_owned())
                 } else {
                     ("uncertain", e.to_string())
@@ -308,7 +429,11 @@ impl App {
             Kind::Unban => !self.discord.is_banned(guild, target).await?,
             Kind::Kick => self.discord.member(guild, target).await?.is_none(),
             Kind::Timeout | Kind::Untimeout => {
-                let until = self.discord.member(guild, target).await?.map(|m| m["communication_disabled_until"].clone());
+                let until = self
+                    .discord
+                    .member(guild, target)
+                    .await?
+                    .map(|m| m["communication_disabled_until"].clone());
                 until.is_some_and(|u| u.is_string() == (kind == Kind::Timeout))
             }
             Kind::Warn | Kind::Unwarn => true,
@@ -328,28 +453,63 @@ impl App {
     }
 
     /// Reverse a warning as a linked case; history is kept.
-    pub async fn unwarn(&self, guild: &str, actor: &str, number: i64, reason: &str) -> Result<Case> {
+    pub async fn unwarn(
+        &self,
+        guild: &str,
+        actor: &str,
+        number: i64,
+        reason: &str,
+    ) -> Result<Case> {
         let original = self.case(guild, number).await?;
         let snapshot = Guild::load(self, guild).await?;
-        let action = Sanction { kind: Kind::Unwarn, target: original.target_id.clone(), reason: reason.into(), seconds: 0 };
+        let action = Sanction {
+            kind: Kind::Unwarn,
+            target: original.target_id.clone(),
+            reason: reason.into(),
+            seconds: 0,
+        };
         let reason = text_in(reason, 1, 500)?;
         self.authorize_sanction(&snapshot, actor, &action).await?;
-        let revoked = sqlx::query("UPDATE cases SET status='revoked' WHERE id=$1 AND kind='warn' AND status='succeeded'")
-            .bind(original.id)
-            .execute(&self.db)
-            .await?;
+        let revoked = sqlx::query(
+            "UPDATE cases SET status='revoked' WHERE id=$1 AND kind='warn' AND status='succeeded'",
+        )
+        .bind(original.id)
+        .execute(&self.db)
+        .await?;
         if revoked.rows_affected() == 0 {
-            return Err(denied("That case is not an active warning.", "هذه القضية ليست تحذيرا فعالا."));
+            return Err(denied(
+                "That case is not an active warning.",
+                "هذه القضية ليست تحذيرا فعالا.",
+            ));
         }
-        let mut case = self.insert_case(guild, "unwarn", actor, &original.target_id, &reason, None, Some(original.number)).await?;
+        let mut case = self
+            .insert_case(
+                guild,
+                "unwarn",
+                actor,
+                &original.target_id,
+                &reason,
+                None,
+                Some(original.number),
+            )
+            .await?;
         self.set_case(&mut case, "succeeded", "").await?;
         self.moderation_log(guild, &case).await;
         Ok(case)
     }
 
     /// Record a channel action or an automated response as a completed case.
-    pub async fn record_case(&self, guild: &str, kind: &str, actor: &str, target: &str, reason: &str) -> Result<Case> {
-        let mut case = self.insert_case(guild, kind, actor, target, reason, None, None).await?;
+    pub async fn record_case(
+        &self,
+        guild: &str,
+        kind: &str,
+        actor: &str,
+        target: &str,
+        reason: &str,
+    ) -> Result<Case> {
+        let mut case = self
+            .insert_case(guild, kind, actor, target, reason, None, None)
+            .await?;
         self.set_case(&mut case, "succeeded", "").await?;
         self.moderation_log(guild, &case).await;
         Ok(case)
@@ -358,13 +518,19 @@ impl App {
     async fn moderation_log(&self, guild: &str, case: &Case) {
         let result: Result<()> = async {
             let logging = self.settings(guild, "logging").await?;
-            let Some(channel) = logging.id("moderation_channel") else { return Ok(()) };
+            let Some(channel) = logging.id("moderation_channel") else {
+                return Ok(());
+            };
             let lang = self.lang(guild).await?;
             let target = match case.kind.as_str() {
                 "purge" | "lock" | "unlock" | "slowmode" => format!("<#{}>", case.target_id),
                 _ => format!("<@{}>", case.target_id),
             };
-            let reason = if logging.on("redact_reasons") { lang.t("hidden", "مخفي") } else { &case.reason };
+            let reason = if logging.on("redact_reasons") {
+                lang.t("hidden", "مخفي")
+            } else {
+                &case.reason
+            };
             let line = format!(
                 "**{} {}** · {} · {target}\n{}: <@{}> · {}: {reason}",
                 lang.t("Case", "قضية"),
@@ -374,7 +540,9 @@ impl App {
                 case.actor_id,
                 lang.t("Reason", "السبب"),
             );
-            self.discord.send(channel, ui::message(vec![ui::text(&line)])?, vec![]).await?;
+            self.discord
+                .send(channel, ui::message(vec![ui::text(&line)])?, vec![])
+                .await?;
             Ok(())
         }
         .await;
@@ -413,7 +581,13 @@ impl App {
 
     // Channel actions.
 
-    async fn channel_actor(&self, guild_id: &str, actor: &str, channel: &str, permission: u64) -> Result<(Guild, Value)> {
+    async fn channel_actor(
+        &self,
+        guild_id: &str,
+        actor: &str,
+        channel: &str,
+        permission: u64,
+    ) -> Result<(Guild, Value)> {
         let guild = Guild::load(self, guild_id).await?;
         let member = guild.require_member(self, actor).await?;
         let data = self.discord.channel(channel).await?;
@@ -424,15 +598,28 @@ impl App {
             return Err(missing_permission());
         }
         if guild.channel_permissions(&guild.bot, &data) & permission != permission {
-            return Err(denied("The bot lacks permission in that channel.", "البوت لا يملك الصلاحية في تلك القناة."));
+            return Err(denied(
+                "The bot lacks permission in that channel.",
+                "البوت لا يملك الصلاحية في تلك القناة.",
+            ));
         }
         Ok((guild, data))
     }
 
     /// Choose the messages to delete now, so later messages are never swept up.
-    pub async fn purge_preview(&self, guild: &str, actor: &str, channel: &str, count: i64, from: Option<&str>) -> Result<Vec<String>> {
+    pub async fn purge_preview(
+        &self,
+        guild: &str,
+        actor: &str,
+        channel: &str,
+        count: i64,
+        from: Option<&str>,
+    ) -> Result<Vec<String>> {
         if !(1..=100).contains(&count) {
-            return Err(invalid("Choose 1 to 100 messages.", "اختر من 1 إلى 100 رسالة."));
+            return Err(invalid(
+                "Choose 1 to 100 messages.",
+                "اختر من 1 إلى 100 رسالة.",
+            ));
         }
         let needed = perms::VIEW_CHANNEL | perms::READ_MESSAGE_HISTORY | perms::MANAGE_MESSAGES;
         self.channel_actor(guild, actor, channel, needed).await?;
@@ -446,45 +633,82 @@ impl App {
             .filter(|m| m["pinned"] != true)
             .filter(|m| from.is_none_or(|user| m["author"]["id"] == user))
             .filter_map(|m| m["id"].as_str())
-            .filter(|id| id.parse::<u64>().is_ok_and(|n| n >> 22 >= oldest || n < 1 << 22))
+            .filter(|id| {
+                id.parse::<u64>()
+                    .is_ok_and(|n| n >> 22 >= oldest || n < 1 << 22)
+            })
             .take(count as usize)
             .map(str::to_owned)
             .collect();
         if ids.is_empty() {
-            return Err(invalid("No messages are eligible for deletion.", "لا توجد رسائل قابلة للحذف."));
+            return Err(invalid(
+                "No messages are eligible for deletion.",
+                "لا توجد رسائل قابلة للحذف.",
+            ));
         }
         Ok(ids)
     }
 
-    pub async fn purge(&self, guild: &str, actor: &str, channel: &str, ids: &[String], reason: &str) -> Result<Case> {
+    pub async fn purge(
+        &self,
+        guild: &str,
+        actor: &str,
+        channel: &str,
+        ids: &[String],
+        reason: &str,
+    ) -> Result<Case> {
         let needed = perms::VIEW_CHANNEL | perms::READ_MESSAGE_HISTORY | perms::MANAGE_MESSAGES;
         self.channel_actor(guild, actor, channel, needed).await?;
-        self.discord.delete_messages(channel, ids, &format!("Purge by {actor}")).await?;
+        self.discord
+            .delete_messages(channel, ids, &format!("Purge by {actor}"))
+            .await?;
         let summary = format!("{} ({} messages)", text_in(reason, 1, 400)?, ids.len());
-        self.record_case(guild, "purge", actor, channel, &summary).await
+        self.record_case(guild, "purge", actor, channel, &summary)
+            .await
     }
 
-    pub async fn lock_channel(&self, guild: &str, actor: &str, channel: &str, reason: &str) -> Result<Case> {
+    pub async fn lock_channel(
+        &self,
+        guild: &str,
+        actor: &str,
+        channel: &str,
+        reason: &str,
+    ) -> Result<Case> {
         let reason = text_in(reason, 1, 500)?;
         let needed = perms::VIEW_CHANNEL | perms::MANAGE_ROLES;
         let (_, data) = self.channel_actor(guild, actor, channel, needed).await?;
-        let previous = data["permission_overwrites"].as_array().and_then(|l| l.iter().find(|o| o["id"] == guild));
-        let bit = |key: &str| previous.and_then(|o| o[key].as_str()).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+        let previous = data["permission_overwrites"]
+            .as_array()
+            .and_then(|l| l.iter().find(|o| o["id"] == guild));
+        let bit = |key: &str| {
+            previous
+                .and_then(|o| o[key].as_str())
+                .and_then(|v| v.parse::<u64>().ok())
+                .unwrap_or(0)
+        };
         let (allow, deny) = (bit("allow"), bit("deny"));
         let locked = perms::SEND_MESSAGES | perms::SEND_MESSAGES_IN_THREADS;
-        let stored = sqlx::query("INSERT INTO lock_state VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING")
-            .bind(guild)
-            .bind(channel)
-            .bind(previous.is_some())
-            .bind(allow as i64)
-            .bind(deny as i64)
-            .execute(&self.db)
-            .await?;
+        let stored =
+            sqlx::query("INSERT INTO lock_state VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING")
+                .bind(guild)
+                .bind(channel)
+                .bind(previous.is_some())
+                .bind(allow as i64)
+                .bind(deny as i64)
+                .execute(&self.db)
+                .await?;
         if stored.rows_affected() == 0 {
-            return Err(denied("That channel is already locked.", "القناة مقفلة بالفعل."));
+            return Err(denied(
+                "That channel is already locked.",
+                "القناة مقفلة بالفعل.",
+            ));
         }
         let body = json!({"type":0, "allow": (allow & !locked).to_string(), "deny": (deny | locked).to_string()});
-        if let Err(error) = self.discord.set_overwrite(channel, guild, body, &format!("Lock by {actor}")).await {
+        if let Err(error) = self
+            .discord
+            .set_overwrite(channel, guild, body, &format!("Lock by {actor}"))
+            .await
+        {
             sqlx::query("DELETE FROM lock_state WHERE guild_id=$1 AND channel_id=$2")
                 .bind(guild)
                 .bind(channel)
@@ -492,11 +716,18 @@ impl App {
                 .await?;
             return Err(error);
         }
-        self.record_case(guild, "lock", actor, channel, &reason).await
+        self.record_case(guild, "lock", actor, channel, &reason)
+            .await
     }
 
     /// Restore only the bits the lock changed. Returns true if an admin edited them in between.
-    pub async fn unlock_channel(&self, guild: &str, actor: &str, channel: &str, reason: &str) -> Result<(Case, bool)> {
+    pub async fn unlock_channel(
+        &self,
+        guild: &str,
+        actor: &str,
+        channel: &str,
+        reason: &str,
+    ) -> Result<(Case, bool)> {
         let reason = text_in(reason, 1, 500)?;
         let needed = perms::VIEW_CHANNEL | perms::MANAGE_ROLES;
         let (_, data) = self.channel_actor(guild, actor, channel, needed).await?;
@@ -508,8 +739,15 @@ impl App {
         .fetch_optional(&self.db)
         .await?
         .ok_or_else(|| denied("That channel was not locked by this bot.", "لم يقفل البوت هذه القناة."))?;
-        let current = data["permission_overwrites"].as_array().and_then(|l| l.iter().find(|o| o["id"] == guild));
-        let bit = |key: &str| current.and_then(|o| o[key].as_str()).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+        let current = data["permission_overwrites"]
+            .as_array()
+            .and_then(|l| l.iter().find(|o| o["id"] == guild));
+        let bit = |key: &str| {
+            current
+                .and_then(|o| o[key].as_str())
+                .and_then(|v| v.parse::<u64>().ok())
+                .unwrap_or(0)
+        };
         let locked = perms::SEND_MESSAGES | perms::SEND_MESSAGES_IN_THREADS;
         let (allow, deny) = (bit("allow"), bit("deny"));
         let changed = deny & locked != locked || allow & locked != 0;
@@ -517,35 +755,73 @@ impl App {
         let deny = deny & !locked | old_deny as u64 & locked;
         let audit = format!("Unlock by {actor}");
         if !had && allow == 0 && deny == 0 {
-            self.discord.delete_overwrite(channel, guild, &audit).await?;
+            self.discord
+                .delete_overwrite(channel, guild, &audit)
+                .await?;
         } else {
             let body = json!({"type":0, "allow": allow.to_string(), "deny": deny.to_string()});
-            self.discord.set_overwrite(channel, guild, body, &audit).await?;
+            self.discord
+                .set_overwrite(channel, guild, body, &audit)
+                .await?;
         }
         sqlx::query("DELETE FROM lock_state WHERE guild_id=$1 AND channel_id=$2")
             .bind(guild)
             .bind(channel)
             .execute(&self.db)
             .await?;
-        Ok((self.record_case(guild, "unlock", actor, channel, &reason).await?, changed))
+        Ok((
+            self.record_case(guild, "unlock", actor, channel, &reason)
+                .await?,
+            changed,
+        ))
     }
 
-    pub async fn slowmode(&self, guild: &str, actor: &str, channel: &str, seconds: i64) -> Result<Case> {
+    pub async fn slowmode(
+        &self,
+        guild: &str,
+        actor: &str,
+        channel: &str,
+        seconds: i64,
+    ) -> Result<Case> {
         if !(0..=21_600).contains(&seconds) {
-            return Err(invalid("Slowmode ranges from 0 to 6 hours.", "الوضع البطيء من 0 إلى 6 ساعات."));
+            return Err(invalid(
+                "Slowmode ranges from 0 to 6 hours.",
+                "الوضع البطيء من 0 إلى 6 ساعات.",
+            ));
         }
-        self.channel_actor(guild, actor, channel, perms::VIEW_CHANNEL | perms::MANAGE_CHANNELS).await?;
+        self.channel_actor(
+            guild,
+            actor,
+            channel,
+            perms::VIEW_CHANNEL | perms::MANAGE_CHANNELS,
+        )
+        .await?;
         self.discord
-            .update_channel(channel, json!({"rate_limit_per_user": seconds}), &format!("Slowmode by {actor}"))
+            .update_channel(
+                channel,
+                json!({"rate_limit_per_user": seconds}),
+                &format!("Slowmode by {actor}"),
+            )
             .await?;
-        self.record_case(guild, "slowmode", actor, channel, &format!("{seconds}s")).await
+        self.record_case(guild, "slowmode", actor, channel, &format!("{seconds}s"))
+            .await
     }
 
     // Reports and appeals.
 
-    pub async fn submit_report(&self, guild: &str, reporter: &str, target: &str, reason: &str, evidence: &str) -> Result<i64> {
+    pub async fn submit_report(
+        &self,
+        guild: &str,
+        reporter: &str,
+        target: &str,
+        reason: &str,
+        evidence: &str,
+    ) -> Result<i64> {
         if reporter == target {
-            return Err(invalid("You cannot report yourself.", "لا يمكنك الإبلاغ عن نفسك."));
+            return Err(invalid(
+                "You cannot report yourself.",
+                "لا يمكنك الإبلاغ عن نفسك.",
+            ));
         }
         let reason = text_in(reason, 5, 1000)?;
         let evidence = text_in(evidence, 0, 2000)?;
@@ -558,7 +834,10 @@ impl App {
         .fetch_one(&self.db)
         .await?;
         if recent >= 5 {
-            return Err(denied("You have sent several reports recently. Try later.", "أرسلت عدة بلاغات مؤخرا. حاول لاحقا."));
+            return Err(denied(
+                "You have sent several reports recently. Try later.",
+                "أرسلت عدة بلاغات مؤخرا. حاول لاحقا.",
+            ));
         }
         let number = self.next_number(guild, "report").await?;
         sqlx::query(
@@ -584,7 +863,15 @@ impl App {
             .await?)
     }
 
-    pub async fn review_report(&self, guild: &str, actor: &str, id: i64, revision: i32, status: &str, notes: &str) -> Result<()> {
+    pub async fn review_report(
+        &self,
+        guild: &str,
+        actor: &str,
+        id: i64,
+        revision: i32,
+        status: &str,
+        notes: &str,
+    ) -> Result<()> {
         if !["open", "reviewing", "resolved", "dismissed"].contains(&status) {
             return Err(invalid("Unknown status.", "حالة غير معروفة."));
         }
@@ -606,7 +893,8 @@ impl App {
         if done.rows_affected() == 0 {
             return Err(Error::Conflict);
         }
-        self.audit(guild, actor, "report.reviewed", &id.to_string()).await
+        self.audit(guild, actor, "report.reviewed", &id.to_string())
+            .await
     }
 
     /// Open to the sanctioned user only, whether or not they are still a member.
@@ -633,7 +921,10 @@ impl App {
         .execute(&self.db)
         .await?;
         if done.rows_affected() == 0 {
-            return Err(denied("This case already has an appeal.", "يوجد استئناف لهذه القضية."));
+            return Err(denied(
+                "This case already has an appeal.",
+                "يوجد استئناف لهذه القضية.",
+            ));
         }
         Ok(())
     }
@@ -654,7 +945,16 @@ impl App {
     }
 
     /// Record a decision. Approval never lifts a sanction by itself.
-    pub async fn review_appeal(&self, guild: &str, actor: &str, id: i64, revision: i32, status: &str, notes: &str, decision: &str) -> Result<()> {
+    pub async fn review_appeal(
+        &self,
+        guild: &str,
+        actor: &str,
+        id: i64,
+        revision: i32,
+        status: &str,
+        notes: &str,
+        decision: &str,
+    ) -> Result<()> {
         if !["reviewing", "approved", "denied"].contains(&status) {
             return Err(invalid("Unknown status.", "حالة غير معروفة."));
         }
@@ -675,12 +975,26 @@ impl App {
         .fetch_optional(&self.db)
         .await?;
         let user = user.ok_or(Error::Conflict)?;
-        self.audit(guild, actor, "appeal.reviewed", &id.to_string()).await?;
+        self.audit(guild, actor, "appeal.reviewed", &id.to_string())
+            .await?;
         if status != "reviewing" {
             let lang = self.lang(guild).await?;
-            let outcome = if status == "approved" { lang.t("approved", "مقبول") } else { lang.t("denied", "مرفوض") };
-            let body = format!("## {} · {}\n{outcome}\n{}", lang.t("Appeal", "الاستئناف"), str_of(&snapshot.data, "name"), decision.trim());
-            if let Err(error) = self.discord.dm(&user, ui::message(vec![ui::text(&body)])?).await {
+            let outcome = if status == "approved" {
+                lang.t("approved", "مقبول")
+            } else {
+                lang.t("denied", "مرفوض")
+            };
+            let body = format!(
+                "## {} · {}\n{outcome}\n{}",
+                lang.t("Appeal", "الاستئناف"),
+                str_of(&snapshot.data, "name"),
+                decision.trim()
+            );
+            if let Err(error) = self
+                .discord
+                .dm(&user, ui::message(vec![ui::text(&body)])?)
+                .await
+            {
                 tracing::info!(%guild, %error, "appeal decision not delivered");
             }
         }

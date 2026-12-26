@@ -93,11 +93,22 @@ impl Guild {
         let data = app.discord.guild(id).await?;
         let me = app.discord.me().await?;
         let bot_id = str_of(&me, "id");
-        let raw = app.discord.member(id, bot_id).await?.ok_or(crate::Error::NotFound)?;
+        let raw = app
+            .discord
+            .member(id, bot_id)
+            .await?
+            .ok_or(crate::Error::NotFound)?;
         let mut guild = Self {
             id: id.to_owned(),
             data,
-            bot: Member { id: String::new(), name: String::new(), roles: vec![], permissions: 0, position: 0, owner: false },
+            bot: Member {
+                id: String::new(),
+                name: String::new(),
+                roles: vec![],
+                permissions: 0,
+                position: 0,
+                owner: false,
+            },
         };
         guild.bot = guild.resolve(&raw);
         Ok(guild)
@@ -130,17 +141,31 @@ impl Guild {
             position = position.max(role["position"].as_u64().unwrap_or(0));
         }
         let owner = self.data["owner_id"] == id;
-        Member { name: display_name(raw), id, roles, permissions, position, owner }
+        Member {
+            name: display_name(raw),
+            id,
+            roles,
+            permissions,
+            position,
+            owner,
+        }
     }
 
     pub async fn member(&self, app: &App, user: &str) -> Result<Option<Member>> {
-        Ok(app.discord.member(&self.id, user).await?.map(|raw| self.resolve(&raw)))
+        Ok(app
+            .discord
+            .member(&self.id, user)
+            .await?
+            .map(|raw| self.resolve(&raw)))
     }
 
     pub async fn require_member(&self, app: &App, user: &str) -> Result<Member> {
-        self.member(app, user)
-            .await?
-            .ok_or_else(|| denied("That user is not a member of this server.", "هذا المستخدم ليس عضوا في الخادم."))
+        self.member(app, user).await?.ok_or_else(|| {
+            denied(
+                "That user is not a member of this server.",
+                "هذا المستخدم ليس عضوا في الخادم.",
+            )
+        })
     }
 
     /// Effective permissions in a channel, following Discord's documented order.
@@ -148,7 +173,9 @@ impl Guild {
         if member.owner || member.permissions & ADMINISTRATOR != 0 {
             return u64::MAX;
         }
-        let overwrites = channel["permission_overwrites"].as_array().map_or(&[][..], Vec::as_slice);
+        let overwrites = channel["permission_overwrites"]
+            .as_array()
+            .map_or(&[][..], Vec::as_slice);
         let find = |id: &str| overwrites.iter().find(|o| o["id"] == id);
         let mut p = member.permissions;
         if let Some(o) = find(&self.id) {
@@ -178,22 +205,43 @@ impl Guild {
     }
 
     pub fn missing_bot_permissions(&self) -> Vec<&'static str> {
-        BOT_NEEDS.iter().filter(|(bit, _)| !self.bot.has(*bit)).map(|(_, name)| *name).collect()
+        BOT_NEEDS
+            .iter()
+            .filter(|(bit, _)| !self.bot.has(*bit))
+            .map(|(_, name)| *name)
+            .collect()
     }
 
     /// Both the actor and the bot must outrank the target.
-    pub fn check_hierarchy(&self, actor: &Member, target: &Member, protected: &[String]) -> Result<()> {
+    pub fn check_hierarchy(
+        &self,
+        actor: &Member,
+        target: &Member,
+        protected: &[String],
+    ) -> Result<()> {
         if target.id == actor.id {
-            return Err(denied("You cannot act on yourself.", "لا يمكنك تنفيذ الإجراء على نفسك."));
+            return Err(denied(
+                "You cannot act on yourself.",
+                "لا يمكنك تنفيذ الإجراء على نفسك.",
+            ));
         }
         if target.id == self.bot.id {
-            return Err(denied("I cannot act on myself.", "لا يمكنني تنفيذ الإجراء على نفسي."));
+            return Err(denied(
+                "I cannot act on myself.",
+                "لا يمكنني تنفيذ الإجراء على نفسي.",
+            ));
         }
         if target.owner {
-            return Err(denied("The server owner is protected.", "مالك الخادم محمي."));
+            return Err(denied(
+                "The server owner is protected.",
+                "مالك الخادم محمي.",
+            ));
         }
         if target.in_any(protected) {
-            return Err(denied("That member holds a protected role.", "هذا العضو يملك رتبة محمية."));
+            return Err(denied(
+                "That member holds a protected role.",
+                "هذا العضو يملك رتبة محمية.",
+            ));
         }
         if !actor.owner && target.position >= actor.position {
             return Err(denied(
@@ -240,7 +288,14 @@ mod tests {
         let mut guild = Guild {
             id: GUILD.into(),
             data: state.guilds[GUILD].clone(),
-            bot: Member { id: String::new(), name: String::new(), roles: vec![], permissions: 0, position: 0, owner: false },
+            bot: Member {
+                id: String::new(),
+                name: String::new(),
+                roles: vec![],
+                permissions: 0,
+                position: 0,
+                owner: false,
+            },
         };
         guild.bot = guild.resolve(&state.members[&(GUILD.into(), BOT.into())]);
         guild
@@ -259,10 +314,19 @@ mod tests {
         assert!(g.check_hierarchy(&moderator, &plain, &[]).is_ok());
         assert!(g.check_hierarchy(&moderator, &moderator, &[]).is_err());
         assert!(g.check_hierarchy(&moderator, &admin, &[]).is_err());
-        assert!(g.check_hierarchy(&moderator, &member(&g, "7", &[MOD_ROLE]), &[]).is_err());
-        assert!(g.check_hierarchy(&admin, &member(&g, OWNER, &[]), &[]).is_err());
+        assert!(
+            g.check_hierarchy(&moderator, &member(&g, "7", &[MOD_ROLE]), &[])
+                .is_err()
+        );
+        assert!(
+            g.check_hierarchy(&admin, &member(&g, OWNER, &[]), &[])
+                .is_err()
+        );
         let protected = [SUPPORT_ROLE.to_owned()];
-        assert!(g.check_hierarchy(&admin, &member(&g, "8", &[SUPPORT_ROLE]), &protected).is_err());
+        assert!(
+            g.check_hierarchy(&admin, &member(&g, "8", &[SUPPORT_ROLE]), &protected)
+                .is_err()
+        );
     }
 
     #[test]

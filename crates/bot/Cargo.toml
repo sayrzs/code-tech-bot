@@ -1,0 +1,16 @@
+[package]
+name = "guild-bot"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+guild-shared = { path = "../shared" }
+cordforge.workspace = true
+tokio.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+guild-shared = { path = "../shared", features = ["test-support"] }

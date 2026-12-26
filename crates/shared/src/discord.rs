@@ -18,7 +18,8 @@ pub trait Discord: Send + Sync {
     async fn create_channel(&self, guild: &str, body: Value, reason: &str) -> Result<Value>;
     async fn update_channel(&self, channel: &str, body: Value, reason: &str) -> Result<()>;
     async fn delete_channel(&self, channel: &str, reason: &str) -> Result<()>;
-    async fn set_overwrite(&self, channel: &str, id: &str, body: Value, reason: &str) -> Result<()>;
+    async fn set_overwrite(&self, channel: &str, id: &str, body: Value, reason: &str)
+    -> Result<()>;
     async fn delete_overwrite(&self, channel: &str, id: &str, reason: &str) -> Result<()>;
     async fn send(&self, channel: &str, body: Value, files: Vec<Upload>) -> Result<Value>;
     async fn edit_message(&self, channel: &str, message: &str, body: Value) -> Result<()>;
@@ -26,7 +27,8 @@ pub trait Discord: Send + Sync {
     async fn messages(&self, channel: &str, before: Option<&str>) -> Result<Vec<Value>>;
     async fn delete_messages(&self, channel: &str, ids: &[String], reason: &str) -> Result<()>;
     async fn dm(&self, user: &str, body: Value) -> Result<()>;
-    async fn update_member(&self, guild: &str, user: &str, body: Value, reason: &str) -> Result<()>;
+    async fn update_member(&self, guild: &str, user: &str, body: Value, reason: &str)
+    -> Result<()>;
     async fn kick(&self, guild: &str, user: &str, reason: &str) -> Result<()>;
     async fn ban(&self, guild: &str, user: &str, delete_secs: u32, reason: &str) -> Result<()>;
     async fn unban(&self, guild: &str, user: &str, reason: &str) -> Result<()>;
@@ -35,7 +37,13 @@ pub trait Discord: Send + Sync {
     async fn remove_role(&self, guild: &str, user: &str, role: &str, reason: &str) -> Result<()>;
     async fn automod_rules(&self, guild: &str) -> Result<Vec<Value>>;
     async fn create_automod_rule(&self, guild: &str, body: Value, reason: &str) -> Result<Value>;
-    async fn update_automod_rule(&self, guild: &str, rule: &str, body: Value, reason: &str) -> Result<()>;
+    async fn update_automod_rule(
+        &self,
+        guild: &str,
+        rule: &str,
+        body: Value,
+        reason: &str,
+    ) -> Result<()>;
     async fn delete_automod_rule(&self, guild: &str, rule: &str, reason: &str) -> Result<()>;
 }
 
@@ -61,7 +69,11 @@ impl Discord for Http {
         Ok(self.get_my_user().send().await?)
     }
     async fn guild(&self, guild: &str) -> Result<Value> {
-        Ok(self.get_guild(guild).query("with_counts", true).send().await?)
+        Ok(self
+            .get_guild(guild)
+            .query("with_counts", true)
+            .send()
+            .await?)
     }
     async fn channels(&self, guild: &str) -> Result<Vec<Value>> {
         list(self.list_guild_channels(guild)).await
@@ -76,7 +88,12 @@ impl Discord for Http {
         Ok(self.get_user(user).send().await?)
     }
     async fn create_channel(&self, guild: &str, body: Value, reason: &str) -> Result<Value> {
-        Ok(self.create_guild_channel(guild).json(body).reason(reason).send().await?)
+        Ok(self
+            .create_guild_channel(guild)
+            .json(body)
+            .reason(reason)
+            .send()
+            .await?)
     }
     async fn update_channel(&self, channel: &str, body: Value, reason: &str) -> Result<()> {
         done(Http::update_channel(self, channel).json(body), reason).await
@@ -84,11 +101,26 @@ impl Discord for Http {
     async fn delete_channel(&self, channel: &str, reason: &str) -> Result<()> {
         done(Http::delete_channel(self, channel), reason).await
     }
-    async fn set_overwrite(&self, channel: &str, id: &str, body: Value, reason: &str) -> Result<()> {
-        done(self.set_channel_permission_overwrite(channel, id).json(body), reason).await
+    async fn set_overwrite(
+        &self,
+        channel: &str,
+        id: &str,
+        body: Value,
+        reason: &str,
+    ) -> Result<()> {
+        done(
+            self.set_channel_permission_overwrite(channel, id)
+                .json(body),
+            reason,
+        )
+        .await
     }
     async fn delete_overwrite(&self, channel: &str, id: &str, reason: &str) -> Result<()> {
-        done(self.delete_channel_permission_overwrite(channel, id), reason).await
+        done(
+            self.delete_channel_permission_overwrite(channel, id),
+            reason,
+        )
+        .await
     }
     async fn send(&self, channel: &str, body: Value, files: Vec<Upload>) -> Result<Value> {
         let mut request = self.create_message(channel).json(body);
@@ -98,7 +130,11 @@ impl Discord for Http {
         Ok(request.send().await?)
     }
     async fn edit_message(&self, channel: &str, message: &str, body: Value) -> Result<()> {
-        Ok(self.update_message(channel, message).json(body).discard().await?)
+        Ok(self
+            .update_message(channel, message)
+            .json(body)
+            .discard()
+            .await?)
     }
     async fn messages(&self, channel: &str, before: Option<&str>) -> Result<Vec<Value>> {
         let mut request = self.list_messages(channel).query("limit", 100);
@@ -117,7 +153,12 @@ impl Discord for Http {
                     if let [one] = chunk {
                         done(self.delete_message(channel, one), reason).await?;
                     } else {
-                        done(self.bulk_delete_messages(channel).json(json!({"messages": chunk})), reason).await?;
+                        done(
+                            self.bulk_delete_messages(channel)
+                                .json(json!({"messages": chunk})),
+                            reason,
+                        )
+                        .await?;
                     }
                 }
                 Ok(())
@@ -125,11 +166,24 @@ impl Discord for Http {
         }
     }
     async fn dm(&self, user: &str, body: Value) -> Result<()> {
-        let channel = self.create_dm().json(json!({"recipient_id": user})).send().await?;
-        self.create_message(crate::str_of(&channel, "id")).json(body).discard().await?;
+        let channel = self
+            .create_dm()
+            .json(json!({"recipient_id": user}))
+            .send()
+            .await?;
+        self.create_message(crate::str_of(&channel, "id"))
+            .json(body)
+            .discard()
+            .await?;
         Ok(())
     }
-    async fn update_member(&self, guild: &str, user: &str, body: Value, reason: &str) -> Result<()> {
+    async fn update_member(
+        &self,
+        guild: &str,
+        user: &str,
+        body: Value,
+        reason: &str,
+    ) -> Result<()> {
         done(self.update_guild_member(guild, user).json(body), reason).await
     }
     async fn kick(&self, guild: &str, user: &str, reason: &str) -> Result<()> {
@@ -155,10 +209,25 @@ impl Discord for Http {
         list(self.list_auto_moderation_rules(guild)).await
     }
     async fn create_automod_rule(&self, guild: &str, body: Value, reason: &str) -> Result<Value> {
-        Ok(self.create_auto_moderation_rule(guild).json(body).reason(reason).send().await?)
+        Ok(self
+            .create_auto_moderation_rule(guild)
+            .json(body)
+            .reason(reason)
+            .send()
+            .await?)
     }
-    async fn update_automod_rule(&self, guild: &str, rule: &str, body: Value, reason: &str) -> Result<()> {
-        done(self.update_auto_moderation_rule(guild, rule).json(body), reason).await
+    async fn update_automod_rule(
+        &self,
+        guild: &str,
+        rule: &str,
+        body: Value,
+        reason: &str,
+    ) -> Result<()> {
+        done(
+            self.update_auto_moderation_rule(guild, rule).json(body),
+            reason,
+        )
+        .await
     }
     async fn delete_automod_rule(&self, guild: &str, rule: &str, reason: &str) -> Result<()> {
         done(self.delete_auto_moderation_rule(guild, rule), reason).await

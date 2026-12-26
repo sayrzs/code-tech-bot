@@ -1,0 +1,949 @@
+//! End to end through the interaction handlers, with PostgreSQL and an in-memory Discord.
+//! Needs DATABASE_URL pointing at a server where test databases may be created.
+use cordforge::{Http, Value, bot::Context, gateway::Event, json};
+use guild_bot::{Reply, events, handlers, manifest};
+use guild_shared::{
+    App,
+    discord::fake::*,
+    protection::Windows,
+    tickets::{Opened, TypeInput},
+};
+use sqlx::PgPool;
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
+
+static IDS: AtomicU64 = AtomicU64::new(1_000_000);
+
+fn setup(db: PgPool) -> (App, Arc<Fake>) {
+    let fake = Arc::new(Fake::default());
+    (
+        App::new(db, fake.clone(), None, "https://desk.example.org/"),
+        fake,
+    )
+}
+
+fn permissions_of(user: &str) -> u64 {
+    match user {
+        OWNER | ADMIN => 1 << 3,
+        MODERATOR => 1 << 1 | 1 << 2 | 1 << 4 | 1 << 13 | 1 << 28 | 1 << 40,
+        _ => 1 << 10 | 1 << 11,
+    }
+}
+
+fn roles_of(fake: &Fake, user: &str) -> Value {
+    fake.state()
+        .members
+        .get(&(GUILD.into(), user.into()))
+        .map_or(json!([]), |m| m["roles"].clone())
+}
+
+fn context(fake: &Fake, guild: &str, user: &str, channel: &str, kind: u64, data: Value) -> Context {
+    let id = IDS.fetch_add(1, Ordering::Relaxed).to_string();
+    Context {
+        http: Http::bot("test").unwrap(),
+        event: Event {
+            name: "INTERACTION_CREATE".into(),
+            data: json!({
+                "id": id, "type": kind, "guild_id": guild, "channel_id": channel, "token": "t", "application_id": BOT,
+                "member": {"user": {"id": user, "username": "someone"}, "roles": roles_of(fake, user), "permissions": permissions_of(user).to_string()},
+                "data": data,
+            }),
+            shard: 0,
+            sequence: 0,
+        },
+    }
+}
+
+struct World {
+    app: App,
+    fake: Arc<Fake>,
+}
+
+impl World {
+    fn new(db: PgPool) -> Self {
+        let (app, fake) = setup(db);
+        Self { app, fake }
+    }
+
+    async fn run(
+        &self,
+        user: &str,
+        channel: &str,
+        kind: u64,
+        data: Value,
+    ) -> guild_shared::Result<Reply> {
+        handlers::handle(
+            &self.app,
+            &context(&self.fake, GUILD, user, channel, kind, data),
+        )
+        .await
+    }
+
+    async fn command(&self, user: &str, name: &str, options: Value) -> guild_shared::Result<Reply> {
+        let resolved = json!({"users": {MEMBER: {"id": MEMBER, "username": "Layla"}}});
+        self.run(
+            user,
+            GENERAL,
+            2,
+            json!({"name": name, "options": options, "resolved": resolved}),
+        )
+        .await
+    }
+
+    async fn click(
+        &self,
+        user: &str,
+        channel: &str,
+        id: &str,
+        values: &[&str],
+    ) -> guild_shared::Result<Reply> {
+        self.run(user, channel, 3, json!({"custom_id": id, "values": values}))
+            .await
+    }
+
+    async fn submit(
+        &self,
+        user: &str,
+        id: &str,
+        fields: &[(&str, Value)],
+    ) -> guild_shared::Result<Reply> {
+        let components: Vec<Value> = fields
+            .iter()
+            .map(|(name, value)| {
+                let key = if value.is_array() { "values" } else { "value" };
+                json!({"type": 18, "component": {"custom_id": name, key: value}})
+            })
+            .collect();
+        self.run(
+            user,
+            GENERAL,
+            5,
+            json!({"custom_id": id, "components": components}),
+        )
+        .await
+    }
+
+    async fn ticket_type(&self) -> i64 {
+        let input = TypeInput {
+            name: "Support".into(),
+            description: "General help".into(),
+            category_id: CATEGORY.into(),
+            staff_roles: vec![SUPPORT_ROLE.into()],
+            log_channel_id: Some(LOGS.into()),
+            accent: 0,
+            questions: vec!["What happened?".into()],
+            enabled: true,
+            max_open: 1,
+            cooldown_secs: 0,
+            inactivity_hours: 1,
+            retention_days: 30,
+        };
+        self.app
+            .save_ticket_type(GUILD, ADMIN, None, input)
+            .await
+            .unwrap()
+    }
+
+    async fn scalar(&self, sql: &'static str) -> i64 {
+        sqlx::query_scalar(sql)
+            .fetch_one(&self.app.db)
+            .await
+            .unwrap()
+    }
+}
+
+/// The confirm button's custom ID from a confirmation card.
+fn confirm_id(reply: &Reply) -> String {
+    let text = reply.body().to_string();
+    let start = text.find("m:confirm:").expect("a confirmation");
+    text[start..].split('"').next().unwrap().to_owned()
+}
+
+fn user(id: &str) -> Value {
+    json!({"name": "user", "type": 6, "value": id})
+}
+fn opt(name: &str, value: impl Into<Value>) -> Value {
+    json!({"name": name, "value": value.into()})
+}
+
+#[sqlx::test(migrations = "../shared/migrations")]
+async fn ticket_lifecycle(db: PgPool) {
+    let w = World::new(db);
+    let kind = w.ticket_type().await;
+    w.app
+        .publish_panel(
+            GUILD,
+            ADMIN,
+            None,
+            "Help",
+            "Pick a topic",
+            0,
+            &[kind],
+            GENERAL,
+        )
+        .await
+        .unwrap();
+
+    // Choosing on the panel opens the intake modal.
+    let panel = w.scalar("SELECT id FROM panels").await;
+    let modal = w
+        .click(
+            MEMBER,
+            GENERAL,
+            &format!("t:panel:{panel}"),
+            &[&kind.to_string()],
+        )
+        .await
+        .unwrap();
+    assert!(matches!(modal, Reply::Modal(_)));
+
+    // Two simultaneous submissions produce exactly one private channel.
+    let (a, b) = tokio::join!(
+        w.app
+            .open_ticket(GUILD, MEMBER, kind, vec!["Broken".into()], "one"),
+        w.app
+            .open_ticket(GUILD, MEMBER, kind, vec!["Broken".into()], "two"),
+    );
+    let outcomes = [a.unwrap(), b.unwrap()];
+    assert_eq!(
+        outcomes
+            .iter()
+            .filter(|o| matches!(o, Opened::New(_)))
+            .count(),
+        1
+    );
+    assert_eq!(w.fake.calls("create_channel"), 1);
+    assert_eq!(w.scalar("SELECT count(*) FROM tickets").await, 1);
+    // A replayed submission does nothing.
+    assert!(
+        w.app
+            .open_ticket(GUILD, MEMBER, kind, vec!["Broken".into()], "one")
+            .await
+            .is_err()
+    );
+
+    let ticket = w.scalar("SELECT id FROM tickets").await;
+    let channel: String = sqlx::query_scalar("SELECT channel_id FROM tickets")
+        .fetch_one(&w.app.db)
+        .await
+        .unwrap();
+    let data = w.fake.state().channels[&channel].clone();
+    let snapshot = guild_shared::perms::Guild::load(&w.app, GUILD)
+        .await
+        .unwrap();
+    let see = |id: &str| {
+        let member = snapshot.resolve(&w.fake.state().members[&(GUILD.into(), id.into())]);
+        snapshot.channel_permissions(&member, &data) & guild_shared::perms::VIEW_CHANNEL != 0
+    };
+    assert!(see(MEMBER) && see(AGENT) && see(BOT));
+    assert!(!see(MODERATOR), "a bystander must not read the ticket");
+    assert!(!data["name"].as_str().unwrap().contains("Broken"));
+    assert!(!data["topic"].as_str().unwrap().contains("Broken"));
+
+    // Two agents race to claim; only one wins.
+    w.fake.state().members.insert(
+        (GUILD.into(), "7".into()),
+        json!({"user":{"id":"7","username":"Second"},"roles":[SUPPORT_ROLE]}),
+    );
+    let (a, b) = tokio::join!(
+        w.app.claim_ticket(GUILD, ticket, AGENT),
+        w.app.claim_ticket(GUILD, ticket, "7")
+    );
+    assert!(a.is_ok() != b.is_ok());
+    assert!(w.app.claim_ticket(GUILD, ticket, MEMBER).await.is_err());
+    assert!(
+        w.app.transcript(GUILD, ticket, MODERATOR).await.is_err(),
+        "not this ticket's team"
+    );
+
+    // State lives in the database: a fresh process closes, rates and reopens.
+    let w = World {
+        app: App::new(
+            w.app.db.clone(),
+            w.fake.clone(),
+            None,
+            "https://desk.example.org",
+        ),
+        fake: w.fake.clone(),
+    };
+    w.run(MEMBER, &channel, 2, json!({"name":"ticket","options":[{"name":"close","type":1,"options":[opt("reason", "Solved")]}]})).await.unwrap();
+    assert!(
+        w.submit(
+            AGENT,
+            &format!("t:ratesave:{ticket}"),
+            &[("score", json!("5"))]
+        )
+        .await
+        .is_err(),
+        "only the opener rates"
+    );
+    w.submit(
+        MEMBER,
+        &format!("t:ratesave:{ticket}"),
+        &[("score", json!("4")), ("comment", json!("Thanks"))],
+    )
+    .await
+    .unwrap();
+    assert!(
+        w.submit(
+            MEMBER,
+            &format!("t:ratesave:{ticket}"),
+            &[("score", json!("1"))]
+        )
+        .await
+        .is_err(),
+        "rating is single use"
+    );
+    assert!(
+        w.click(MEMBER, &channel, &format!("t:reopen:{ticket}"), &[])
+            .await
+            .is_err()
+    );
+    w.click(AGENT, &channel, &format!("t:reopen:{ticket}"), &[])
+        .await
+        .unwrap();
+
+    // Another guild cannot reach the ticket.
+    assert!(w.app.transcript("555", ticket, ADMIN).await.is_err());
+    assert!(
+        w.app
+            .close_ticket("555", ticket, Some(ADMIN), "no")
+            .await
+            .is_err()
+    );
+
+    // Inactivity warns first and closes a day later.
+    sqlx::query("UPDATE tickets SET last_activity_at = 0")
+        .execute(&w.app.db)
+        .await
+        .unwrap();
+    w.app.sweep().await.unwrap();
+    assert_eq!(
+        w.scalar("SELECT count(*) FROM tickets WHERE status='open' AND warned_at IS NOT NULL")
+            .await,
+        1
+    );
+    sqlx::query("UPDATE tickets SET warned_at = 1")
+        .execute(&w.app.db)
+        .await
+        .unwrap();
+    w.app.sweep().await.unwrap();
+    assert_eq!(
+        w.scalar("SELECT count(*) FROM tickets WHERE status='closed'")
+            .await,
+        1
+    );
+
+    // Deletion needs confirmation bound to the person who asked, once.
+    let ask = w
+        .click(AGENT, &channel, &format!("t:delete:{ticket}"), &[])
+        .await
+        .unwrap();
+    assert!(
+        w.click(ADMIN, &channel, &confirm_id(&ask), &[])
+            .await
+            .is_err()
+    );
+    assert_eq!(w.fake.calls("delete_channel"), 0);
+    w.click(AGENT, &channel, &confirm_id(&ask), &[])
+        .await
+        .unwrap();
+    assert!(
+        w.click(AGENT, &channel, &confirm_id(&ask), &[])
+            .await
+            .is_err()
+    );
+    assert_eq!(w.fake.calls("delete_channel"), 1);
+
+    // The transcript survives deletion until retention removes it.
+    assert!(w.app.transcript(GUILD, ticket, AGENT).await.is_ok());
+    sqlx::query("UPDATE transcripts SET expires_at = 1")
+        .execute(&w.app.db)
+        .await
+        .unwrap();
+    assert!(w.app.transcript(GUILD, ticket, AGENT).await.is_err());
+    w.app.sweep().await.unwrap();
+    assert_eq!(w.scalar("SELECT count(*) FROM transcripts").await, 0);
+}
+
+#[sqlx::test(migrations = "../shared/migrations")]
+async fn lost_responses_and_missing_permissions(db: PgPool) {
+    let w = World::new(db);
+    let kind = w.ticket_type().await;
+    w.fake.state().lose_create_response = true;
+    let opened = w
+        .app
+        .open_ticket(GUILD, MEMBER, kind, vec!["x".into()], "a")
+        .await
+        .unwrap();
+    assert!(
+        matches!(opened, Opened::New(_)),
+        "reconciled instead of creating again"
+    );
+    assert_eq!(w.fake.calls("create_channel"), 1);
+
+    // Without Manage Channels nothing is created and nothing is posted.
+    w.fake.state().guilds.get_mut(GUILD).unwrap()["roles"][4]["permissions"] = json!("3072");
+    let sends = w.fake.calls("send ");
+    assert!(
+        w.app
+            .open_ticket(GUILD, AGENT, kind, vec!["secret".into()], "b")
+            .await
+            .is_err()
+    );
+    assert_eq!(w.fake.calls("create_channel"), 1);
+    assert_eq!(w.fake.calls("send "), sends);
+    assert_eq!(
+        w.scalar("SELECT count(*) FROM tickets WHERE status='failed'")
+            .await,
+        1
+    );
+}
+
+#[sqlx::test(migrations = "../shared/migrations")]
+async fn moderation_rules(db: PgPool) {
+    let w = World::new(db);
+    w.app
+        .set_setting(
+            GUILD,
+            "moderation",
+            "moderator_roles",
+            json!([MOD_ROLE]),
+            ADMIN,
+        )
+        .await
+        .unwrap();
+    w.app
+        .set_setting(GUILD, "logging", "moderation_channel", json!(LOGS), ADMIN)
+        .await
+        .unwrap();
+    let reason = || opt("reason", "Spamming links");
+
+    assert!(
+        w.command(MEMBER, "warn", json!([user(AGENT), reason()]))
+            .await
+            .is_err()
+    );
+    assert!(
+        w.command(MODERATOR, "warn", json!([user(ADMIN), reason()]))
+            .await
+            .is_err()
+    );
+    assert!(
+        w.command(MODERATOR, "warn", json!([user(MODERATOR), reason()]))
+            .await
+            .is_err()
+    );
+    w.command(MODERATOR, "warn", json!([user(MEMBER), reason()]))
+        .await
+        .unwrap();
+    assert_eq!(w.fake.state().dms.len(), 1);
+
+    // A closed DM does not repeat or fail the sanction.
+    w.fake.state().fail.insert("dm");
+    w.command(
+        MODERATOR,
+        "timeout",
+        json!([user(MEMBER), opt("minutes", 10), reason()]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(w.fake.calls("update_member"), 1);
+    assert!(
+        w.command(
+            MODERATOR,
+            "timeout",
+            json!([user(MEMBER), opt("minutes", 50_000), reason()])
+        )
+        .await
+        .is_err()
+    );
+    w.command(MODERATOR, "untimeout", json!([user(MEMBER), reason()]))
+        .await
+        .unwrap();
+
+    // A failed Discord request is recorded as failed, not succeeded.
+    w.fake.state().fail.insert("update_member");
+    let lost = w
+        .command(
+            MODERATOR,
+            "timeout",
+            json!([user(MEMBER), opt("minutes", 5), reason()]),
+        )
+        .await;
+    assert!(lost.is_ok());
+    assert_eq!(
+        w.scalar("SELECT count(*) FROM cases WHERE status='uncertain'")
+            .await,
+        1
+    );
+
+    w.command(MODERATOR, "unwarn", json!([opt("number", 1), reason()]))
+        .await
+        .unwrap();
+    assert!(
+        w.command(MODERATOR, "unwarn", json!([opt("number", 1), reason()]))
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        w.scalar("SELECT count(*) FROM cases WHERE status='revoked'")
+            .await,
+        1
+    );
+
+    // Hierarchy changes between asking and confirming are caught.
+    let ask = w
+        .command(MODERATOR, "kick", json!([user(MEMBER), reason()]))
+        .await
+        .unwrap();
+    w.fake
+        .state()
+        .members
+        .get_mut(&(GUILD.into(), MEMBER.into()))
+        .unwrap()["roles"] = json!([ADMIN_ROLE]);
+    assert!(
+        w.click(MODERATOR, GENERAL, &confirm_id(&ask), &[])
+            .await
+            .is_err()
+    );
+    assert_eq!(w.fake.calls("kick"), 0);
+    w.fake
+        .state()
+        .members
+        .get_mut(&(GUILD.into(), MEMBER.into()))
+        .unwrap()["roles"] = json!([]);
+
+    let ask = w
+        .command(MODERATOR, "ban", json!([user(MEMBER), reason()]))
+        .await
+        .unwrap();
+    w.click(MODERATOR, GENERAL, &confirm_id(&ask), &[])
+        .await
+        .unwrap();
+    assert_eq!(w.fake.calls("ban "), 1);
+
+    // The banned member appeals their own case only.
+    let reference: String = sqlx::query_scalar("SELECT public_ref FROM cases WHERE kind='ban'")
+        .fetch_one(&w.app.db)
+        .await
+        .unwrap();
+    assert!(
+        w.app
+            .submit_appeal(AGENT, &reference, "This was a misunderstanding, honestly.")
+            .await
+            .is_err()
+    );
+    w.app
+        .submit_appeal(MEMBER, &reference, "This was a misunderstanding, honestly.")
+        .await
+        .unwrap();
+    assert!(
+        w.app
+            .submit_appeal(MEMBER, &reference, "A second attempt that should fail.")
+            .await
+            .is_err()
+    );
+    assert_eq!(w.app.appeals(None, Some(MEMBER)).await.unwrap().len(), 1);
+    assert!(w.app.appeals(None, Some(AGENT)).await.unwrap().is_empty());
+    let appeal = w.app.appeals(Some(GUILD), None).await.unwrap().remove(0);
+    w.app
+        .review_appeal(
+            GUILD,
+            MODERATOR,
+            appeal.id,
+            appeal.revision,
+            "approved",
+            "ok",
+            "Lifted",
+        )
+        .await
+        .unwrap();
+    assert!(
+        w.app
+            .review_appeal(
+                GUILD,
+                MODERATOR,
+                appeal.id,
+                appeal.revision,
+                "denied",
+                "",
+                ""
+            )
+            .await
+            .is_err()
+    );
+    assert_eq!(w.fake.calls("unban"), 0, "approval alone lifts nothing");
+
+    let ask = w
+        .command(
+            MODERATOR,
+            "unban",
+            json!([opt("user_id", MEMBER), reason()]),
+        )
+        .await
+        .unwrap();
+    w.click(MODERATOR, GENERAL, &confirm_id(&ask), &[])
+        .await
+        .unwrap();
+    assert_eq!(w.fake.calls("unban"), 1);
+}
+
+#[sqlx::test(migrations = "../shared/migrations")]
+async fn purge_and_lockdown(db: PgPool) {
+    let w = World::new(db);
+    let now = guild_shared::now() as u64 * 1000 - 1_420_070_400_000;
+    let recent = |n: u64| (now << 22 | n).to_string();
+    let old = ((now - 20 * 86_400_000) << 22).to_string();
+    w.fake.state().messages.insert(
+        GENERAL.into(),
+        vec![
+            json!({"id": recent(3), "author": {"id": MEMBER}}),
+            json!({"id": recent(2), "author": {"id": MEMBER}, "pinned": true}),
+            json!({"id": recent(1), "author": {"id": AGENT}}),
+            json!({"id": old, "author": {"id": MEMBER}}),
+        ],
+    );
+    let ask = w
+        .command(
+            MODERATOR,
+            "purge",
+            json!([opt("count", 10), opt("reason", "Cleanup")]),
+        )
+        .await
+        .unwrap();
+    // A message arriving after the preview is not swept up.
+    w.fake
+        .state()
+        .messages
+        .get_mut(GENERAL)
+        .unwrap()
+        .insert(0, json!({"id": recent(9), "author": {"id": MEMBER}}));
+    w.click(MODERATOR, GENERAL, &confirm_id(&ask), &[])
+        .await
+        .unwrap();
+    let left: Vec<String> = w.fake.state().messages[GENERAL]
+        .iter()
+        .map(|m| m["id"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(left, [recent(9), recent(2), old]);
+
+    // Unlock restores only what the lock changed.
+    w.fake.state().channels.get_mut(GENERAL).unwrap()["permission_overwrites"] =
+        json!([{"id": GUILD, "type": 0, "allow": "2048", "deny": "64"}]);
+    let ask = w
+        .command(MODERATOR, "lock", json!([opt("reason", "Raid")]))
+        .await
+        .unwrap();
+    w.click(MODERATOR, GENERAL, &confirm_id(&ask), &[])
+        .await
+        .unwrap();
+    let locked = w.fake.state().channels[GENERAL]["permission_overwrites"][0].clone();
+    assert_eq!(
+        locked["deny"].as_str().unwrap().parse::<u64>().unwrap(),
+        64 | 2048 | 1 << 38
+    );
+    w.command(MODERATOR, "unlock", json!([opt("reason", "Calm")]))
+        .await
+        .unwrap();
+    let after = w.fake.state().channels[GENERAL]["permission_overwrites"][0].clone();
+    assert_eq!(
+        (after["allow"].clone(), after["deny"].clone()),
+        (json!("2048"), json!("64"))
+    );
+    assert!(
+        w.command(MEMBER, "slowmode", json!([opt("seconds", 5)]))
+            .await
+            .is_err()
+    );
+    w.command(MODERATOR, "slowmode", json!([opt("seconds", 5)]))
+        .await
+        .unwrap();
+}
+
+#[sqlx::test(migrations = "../shared/migrations")]
+async fn roles_and_verification_reject_privileged(db: PgPool) {
+    let w = World::new(db);
+    let publish = |roles: &[&str]| {
+        let roles: Vec<String> = roles.iter().map(|r| r.to_string()).collect();
+        let app = w.app.clone();
+        async move {
+            app.publish_role_panel(GUILD, ADMIN, None, "Roles", "Pick", true, &roles, GENERAL)
+                .await
+        }
+    };
+    assert!(publish(&[MOD_ROLE]).await.is_err());
+    assert!(publish(&[ADMIN_ROLE]).await.is_err());
+    let panel = publish(&[PLAIN_ROLE]).await.unwrap();
+    w.click(MEMBER, GENERAL, &format!("r:pick:{panel}"), &[PLAIN_ROLE])
+        .await
+        .unwrap();
+    assert!(
+        w.click(MEMBER, GENERAL, &format!("r:pick:{panel}"), &[MOD_ROLE])
+            .await
+            .is_err()
+    );
+    // The role gains a privileged permission after publication.
+    w.fake.state().guilds.get_mut(GUILD).unwrap()["roles"][1]["permissions"] = json!("8");
+    assert!(
+        w.click(OUTSIDER, GENERAL, &format!("r:pick:{panel}"), &[PLAIN_ROLE])
+            .await
+            .is_err()
+    );
+    assert_eq!(w.fake.calls("add_role"), 1);
+    assert!(
+        w.app
+            .set_setting(GUILD, "verification", "role", json!(ADMIN_ROLE), ADMIN)
+            .await
+            .is_err()
+    );
+    assert!(
+        w.app
+            .set_setting(GUILD, "welcome", "join_channel", json!("999"), ADMIN)
+            .await
+            .is_err()
+    );
+}
+
+#[sqlx::test(migrations = "../shared/migrations")]
+async fn replayed_events_have_one_effect(db: PgPool) {
+    let w = World::new(db);
+    let windows = Windows::default();
+    let app = &w.app;
+    let set = |module: &'static str, field: &'static str, value: Value| async move {
+        app.set_setting(GUILD, module, field, value, ADMIN)
+            .await
+            .unwrap();
+    };
+    set("protection", "antinuke_enabled", json!(true)).await;
+    set("protection", "simulate", json!(false)).await;
+    set("protection", "response", json!("ban")).await;
+    let entry = |id: u64, actor: &str| json!({"guild_id": GUILD, "user_id": actor, "id": id.to_string(), "action_type": 12});
+    for id in [1, 1, 1, 2] {
+        events::dispatch(
+            app,
+            &windows,
+            "GUILD_AUDIT_LOG_ENTRY_CREATE",
+            &entry(id, AGENT),
+        )
+        .await
+        .unwrap();
+    }
+    assert_eq!(
+        w.fake.calls("ban "),
+        0,
+        "duplicates do not count toward the limit"
+    );
+    events::dispatch(
+        app,
+        &windows,
+        "GUILD_AUDIT_LOG_ENTRY_CREATE",
+        &entry(3, AGENT),
+    )
+    .await
+    .unwrap();
+    assert_eq!(w.fake.calls("ban "), 1);
+    // The bot's own actions and the owner's are never punished.
+    for id in 10..20 {
+        events::dispatch(
+            app,
+            &windows,
+            "GUILD_AUDIT_LOG_ENTRY_CREATE",
+            &entry(id, BOT),
+        )
+        .await
+        .unwrap();
+        events::dispatch(
+            app,
+            &windows,
+            "GUILD_AUDIT_LOG_ENTRY_CREATE",
+            &entry(id + 100, OWNER),
+        )
+        .await
+        .unwrap();
+    }
+    assert_eq!(w.fake.calls("ban "), 1);
+
+    set("levels", "enabled", json!(true)).await;
+    let message = json!({"guild_id": GUILD, "channel_id": GENERAL, "id": "5000", "content": "hi",
+                         "author": {"id": MEMBER}, "member": {"roles": []}});
+    for _ in 0..3 {
+        events::dispatch(app, &windows, "MESSAGE_CREATE", &message)
+            .await
+            .unwrap();
+    }
+    assert_eq!(w.scalar("SELECT messages FROM xp").await, 1);
+
+    // A scheduled draw runs once.
+    let id = app
+        .create_giveaway(GUILD, ADMIN, GENERAL, "A book", 1, 60, None)
+        .await
+        .unwrap();
+    w.click(MEMBER, GENERAL, &format!("g:enter:{id}"), &[])
+        .await
+        .unwrap();
+    assert!(
+        w.click(MEMBER, GENERAL, &format!("g:enter:{id}"), &[])
+            .await
+            .is_err()
+    );
+    sqlx::query("UPDATE jobs SET run_at = 0")
+        .execute(&app.db)
+        .await
+        .unwrap();
+    let (a, b) = tokio::join!(app.run_due_jobs(), app.run_due_jobs());
+    assert_eq!(a.unwrap() + b.unwrap(), 1);
+    assert!(!app.draw_giveaway(GUILD, id).await.unwrap());
+    assert_eq!(app.giveaway(GUILD, id).await.unwrap().drawn, [MEMBER]);
+
+    // Spam is removed once the burst is large enough; simulation only records.
+    set("protection", "antispam_enabled", json!(true)).await;
+    for n in 0..4 {
+        let spam = json!({"guild_id": GUILD, "channel_id": GENERAL, "id": format!("{n}"), "content": "buy now",
+                          "author": {"id": OUTSIDER}, "member": {"roles": []}});
+        events::dispatch(app, &windows, "MESSAGE_CREATE", &spam)
+            .await
+            .unwrap();
+    }
+    assert_eq!(w.fake.calls("delete_messages"), 1);
+}
+
+#[sqlx::test(migrations = "../shared/migrations")]
+async fn settings_revisions_and_isolation(db: PgPool) {
+    let w = World::new(db);
+    let patch = |title: &str| json!({"title": title}).as_object().unwrap().clone();
+    assert_eq!(
+        w.app
+            .save_settings(GUILD, "guide", patch("First"), 0, ADMIN)
+            .await
+            .unwrap(),
+        1
+    );
+    let stale = w
+        .app
+        .save_settings(GUILD, "guide", patch("Second"), 0, ADMIN)
+        .await;
+    assert!(matches!(stale, Err(guild_shared::Error::Conflict)));
+    assert_eq!(
+        w.app.settings(GUILD, "guide").await.unwrap().str("title"),
+        "First"
+    );
+    assert_eq!(
+        w.app.settings("555", "guide").await.unwrap().str("title"),
+        "Server guide"
+    );
+    assert_eq!(w.scalar("SELECT count(*) FROM config_history").await, 1);
+
+    // A dashboard edit changes the bot's reply, and a bot edit is visible to the dashboard.
+    let reply = w.command(MEMBER, "guide", json!([])).await.unwrap();
+    assert!(reply.body().to_string().contains("First"));
+    let card = w.command(ADMIN, "setup", json!([])).await.unwrap();
+    assert!(card.body().to_string().contains("c:edit"));
+    let Reply::Modal(modal) = w.click(ADMIN, GENERAL, "c:edit", &[]).await.unwrap() else {
+        panic!("modal")
+    };
+    let id = modal["data"]["custom_id"].as_str().unwrap().to_owned();
+    let fields = [
+        ("title", json!("From Discord")),
+        ("body", json!("Body")),
+        ("accent", json!(0)),
+    ];
+    assert!(
+        w.submit(MODERATOR, &id, &fields).await.is_err(),
+        "bound to the member who opened it"
+    );
+    w.submit(ADMIN, &id, &fields).await.unwrap();
+    assert!(
+        w.submit(ADMIN, &id, &fields).await.is_err(),
+        "replay rejected"
+    );
+    let guide = w.app.settings(GUILD, "guide").await.unwrap();
+    assert_eq!(
+        (guide.str("title"), guide.int("accent")),
+        ("From Discord", 0)
+    );
+}
+
+/// Every command and subcommand reaches a handler with a plausible payload.
+#[sqlx::test(migrations = "../shared/migrations")]
+async fn every_command_is_handled(db: PgPool) {
+    let w = World::new(db);
+    w.ticket_type().await;
+    w.app
+        .set_setting(GUILD, "suggestions", "channel", json!(GENERAL), ADMIN)
+        .await
+        .unwrap();
+    w.app
+        .set_setting(GUILD, "suggestions", "enabled", json!(true), ADMIN)
+        .await
+        .unwrap();
+    w.fake.state().messages.insert(
+        GENERAL.into(),
+        vec![json!({"id": "1", "author": {"id": MEMBER}})],
+    );
+    let value = |o: &Value| -> Value {
+        let name = o["name"].as_str().unwrap();
+        if let Some(choice) = o["choices"].as_array().and_then(|c| c.first()) {
+            return choice["value"].clone();
+        }
+        match o["type"].as_u64().unwrap() {
+            4 => json!(if name == "minutes" { 5 } else { 1 }),
+            5 => json!(true),
+            6 => json!(MEMBER),
+            7 => json!(GENERAL),
+            8 => json!(PLAIN_ROLE),
+            _ => json!(if name == "user_id" {
+                MEMBER
+            } else if name == "reference" {
+                "abc123"
+            } else {
+                "Testing value"
+            }),
+        }
+    };
+    let filled = |options: &Value| -> Value {
+        options
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|o| json!({"name": o["name"], "value": value(o)}))
+            .collect()
+    };
+    let mut seen = 0;
+    for command in manifest::manifest().unwrap() {
+        let name = command["name"].as_str().unwrap().to_owned();
+        let subcommands: Vec<Value> = command["options"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|o| o["type"] == 1)
+            .cloned()
+            .collect();
+        let payloads: Vec<Value> = if subcommands.is_empty() {
+            vec![filled(&command["options"])]
+        } else {
+            subcommands
+                .iter()
+                .map(|s| json!([{"name": s["name"], "type": 1, "options": filled(&s["options"])}]))
+                .collect()
+        };
+        for options in payloads {
+            let result = w.command(ADMIN, &name, options.clone()).await;
+            match result {
+                Ok(reply) => {
+                    let body = reply.body();
+                    assert!(
+                        body["components"].is_array() || body["data"]["components"].is_array(),
+                        "{name}: {body}"
+                    );
+                }
+                // Business refusals are fine; infrastructure errors are not.
+                Err(error) => assert!(error.is_expected(), "{name} {options}: {error}"),
+            }
+            seen += 1;
+        }
+    }
+    assert!(seen > 70, "{seen}");
+}

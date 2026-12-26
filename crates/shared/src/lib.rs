@@ -45,7 +45,10 @@ impl Error {
                 "Someone else changed this first. Reload and try again.",
                 "قام شخص آخر بتعديل هذا أولا. أعد التحميل وحاول مجددا.",
             ),
-            Self::Discord(cordforge::Error::Api { code: 50013 | 50001, .. }) => Text::new(
+            Self::Discord(cordforge::Error::Api {
+                code: 50013 | 50001,
+                ..
+            }) => Text::new(
                 "The bot is missing a Discord permission for this action.",
                 "تنقص البوت صلاحية في ديسكورد لتنفيذ هذا الإجراء.",
             ),
@@ -63,7 +66,10 @@ impl Error {
 
     /// Failures the user caused are not worth an error log.
     pub fn is_expected(&self) -> bool {
-        matches!(self, Self::Denied(_) | Self::Invalid(_) | Self::NotFound | Self::Conflict)
+        matches!(
+            self,
+            Self::Denied(_) | Self::Invalid(_) | Self::NotFound | Self::Conflict
+        )
     }
 }
 
@@ -86,7 +92,12 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(db: PgPool, discord: Arc<dyn discord::Discord>, cache: Option<Cache>, dashboard_url: &str) -> Self {
+    pub fn new(
+        db: PgPool,
+        discord: Arc<dyn discord::Discord>,
+        cache: Option<Cache>,
+        dashboard_url: &str,
+    ) -> Self {
         Self {
             db,
             discord,
@@ -97,24 +108,27 @@ impl App {
     }
 
     pub async fn audit(&self, guild: &str, actor: &str, action: &str, target: &str) -> Result<()> {
-        sqlx::query("INSERT INTO audit (guild_id, actor_id, action, target, at) VALUES ($1,$2,$3,$4,$5)")
-            .bind(guild)
-            .bind(actor)
-            .bind(action)
-            .bind(target)
-            .bind(now())
-            .execute(&self.db)
-            .await?;
+        sqlx::query(
+            "INSERT INTO audit (guild_id, actor_id, action, target, at) VALUES ($1,$2,$3,$4,$5)",
+        )
+        .bind(guild)
+        .bind(actor)
+        .bind(action)
+        .bind(target)
+        .bind(now())
+        .execute(&self.db)
+        .await?;
         Ok(())
     }
 
     /// True the first time a key is seen.
     pub async fn once(&self, key: &str) -> Result<bool> {
-        let done = sqlx::query("INSERT INTO processed (key, at) VALUES ($1,$2) ON CONFLICT DO NOTHING")
-            .bind(key)
-            .bind(now())
-            .execute(&self.db)
-            .await?;
+        let done =
+            sqlx::query("INSERT INTO processed (key, at) VALUES ($1,$2) ON CONFLICT DO NOTHING")
+                .bind(key)
+                .bind(now())
+                .execute(&self.db)
+                .await?;
         Ok(done.rows_affected() == 1)
     }
 
@@ -177,7 +191,10 @@ pub fn snowflake(value: &str) -> Result<&str> {
     if (1..=20).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_digit()) {
         Ok(value)
     } else {
-        Err(invalid("That is not a valid Discord ID.", "معرف ديسكورد غير صالح."))
+        Err(invalid(
+            "That is not a valid Discord ID.",
+            "معرف ديسكورد غير صالح.",
+        ))
     }
 }
 
@@ -186,7 +203,10 @@ pub fn text_in(value: &str, min: usize, max: usize) -> Result<String> {
     if (min..=max).contains(&value.chars().count()) {
         Ok(value.to_owned())
     } else {
-        Err(invalid("The text is too short or too long.", "النص قصير جدا أو طويل جدا."))
+        Err(invalid(
+            "The text is too short or too long.",
+            "النص قصير جدا أو طويل جدا.",
+        ))
     }
 }
 

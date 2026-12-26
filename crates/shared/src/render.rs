@@ -47,8 +47,14 @@ pub fn image_mime(data: &[u8]) -> Option<&'static str> {
 }
 
 fn parse(svg: &str) -> std::result::Result<usvg::Tree, usvg::Error> {
-    let options = usvg::Options { font_family: "DejaVu Sans".into(), ..Default::default() };
-    let resolvers = usvg::Resolvers { font: &*FONTS, ..Default::default() };
+    let options = usvg::Options {
+        font_family: "DejaVu Sans".into(),
+        ..Default::default()
+    };
+    let resolvers = usvg::Resolvers {
+        font: &*FONTS,
+        ..Default::default()
+    };
     usvg::Tree::from_str(svg, &options, &resolvers)
 }
 
@@ -56,7 +62,10 @@ fn parse(svg: &str) -> std::result::Result<usvg::Tree, usvg::Error> {
 pub fn decodes(data: &[u8], mime: &str) -> bool {
     // PNG states its size up front; refuse decompression bombs before decoding.
     if mime == "image/png" {
-        let side = |at: usize| data.get(at..at + 4).map_or(u32::MAX, |b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]));
+        let side = |at: usize| {
+            data.get(at..at + 4)
+                .map_or(u32::MAX, |b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+        };
         if side(16) > 4096 || side(20) > 4096 {
             return false;
         }
@@ -93,7 +102,11 @@ pub fn svg(card: &Card) -> String {
     let rtl = card.lang == Lang::Ar;
     // Mirror horizontal positions for right-to-left.
     let x = |left: i32| if rtl { 934 - left } else { left };
-    let (start, end) = if rtl { ("end", "start") } else { ("start", "end") };
+    let (start, end) = if rtl {
+        ("end", "start")
+    } else {
+        ("start", "end")
+    };
     let (base, ink, muted) = match card.background.as_str() {
         "paper" => ("#f3f0e8", "#1d2025", "#5d626b"),
         "pine" => ("#12312b", "#f2f5f4", "#a9bfb8"),
@@ -114,10 +127,22 @@ pub fn svg(card: &Card) -> String {
         );
         (ink, muted) = ("#ffffff", "#d5d8dc");
     }
-    let _ = write!(out, r#"<rect x="{}" width="8" height="282" fill="{accent}"/>"#, if rtl { 926 } else { 0 });
+    let _ = write!(
+        out,
+        r#"<rect x="{}" width="8" height="282" fill="{accent}"/>"#,
+        if rtl { 926 } else { 0 }
+    );
     let avatar_x = x(48) - if rtl { 140 } else { 0 };
-    let _ = write!(out, r#"<clipPath id="a"><circle cx="{}" cy="112" r="70"/></clipPath>"#, avatar_x + 70);
-    match card.avatar.as_deref().and_then(|d| image_mime(d).map(|m| (m, d))) {
+    let _ = write!(
+        out,
+        r#"<clipPath id="a"><circle cx="{}" cy="112" r="70"/></clipPath>"#,
+        avatar_x + 70
+    );
+    match card
+        .avatar
+        .as_deref()
+        .and_then(|d| image_mime(d).map(|m| (m, d)))
+    {
         Some((mime, data)) => {
             let _ = write!(
                 out,
@@ -126,7 +151,13 @@ pub fn svg(card: &Card) -> String {
             );
         }
         None => {
-            let initial = card.name.chars().next().unwrap_or('?').to_uppercase().to_string();
+            let initial = card
+                .name
+                .chars()
+                .next()
+                .unwrap_or('?')
+                .to_uppercase()
+                .to_string();
             let _ = write!(
                 out,
                 r#"<circle cx="{0}" cy="112" r="70" fill="{accent}"/><text x="{0}" y="134" font-size="60" font-weight="bold" text-anchor="middle" fill="{base}">{1}</text>"#,
@@ -146,7 +177,13 @@ pub fn svg(card: &Card) -> String {
         out,
         r#"<text x="{}" y="134" font-size="22" text-anchor="{start}" fill="{muted}">{}</text>"#,
         x(220),
-        escape(&format!("{} {}  ·  {} {}", lang.t("Level", "المستوى"), card.level, lang.t("Rank", "الترتيب"), card.place))
+        escape(&format!(
+            "{} {}  ·  {} {}",
+            lang.t("Level", "المستوى"),
+            card.level,
+            lang.t("Rank", "الترتيب"),
+            card.place
+        ))
     );
     let _ = write!(
         out,
@@ -163,12 +200,20 @@ pub fn svg(card: &Card) -> String {
     );
     if rtl {
         // The track is mirrored with the fill.
-        out = out.replace(r#"<rect x="220" y="152" width="666""#, r#"<rect x="48" y="152" width="666""#);
+        out = out.replace(
+            r#"<rect x="220" y="152" width="666""#,
+            r#"<rect x="48" y="152" width="666""#,
+        );
     }
     let badges = if card.badges.is_empty() {
         lang.t("No badges yet", "لا توجد شارات بعد").to_owned()
     } else {
-        card.badges.iter().take(4).map(|b| clip(b, 18)).collect::<Vec<_>>().join("  ·  ")
+        card.badges
+            .iter()
+            .take(4)
+            .map(|b| clip(b, 18))
+            .collect::<Vec<_>>()
+            .join("  ·  ")
     };
     let _ = write!(
         out,
@@ -176,7 +221,11 @@ pub fn svg(card: &Card) -> String {
         x(48),
         escape(&badges),
         x(48),
-        escape(&format!("{} {}", lang.t("Total XP", "مجموع النقاط"), card.total))
+        escape(&format!(
+            "{} {}",
+            lang.t("Total XP", "مجموع النقاط"),
+            card.total
+        ))
     );
     out
 }
@@ -185,13 +234,20 @@ pub fn png(svg: &str) -> Result<Vec<u8>> {
     let failed = |e: String| Error::Internal(format!("rank card: {e}"));
     let tree = parse(svg).map_err(|e| failed(e.to_string()))?;
     let mut pixmap = tiny_skia::Pixmap::new(934, 282).ok_or_else(|| failed("pixmap".into()))?;
-    resvg::render(&tree, tiny_skia::Transform::identity(), &mut pixmap.as_mut());
+    resvg::render(
+        &tree,
+        tiny_skia::Transform::identity(),
+        &mut pixmap.as_mut(),
+    );
     pixmap.encode_png().map_err(|e| failed(e.to_string()))
 }
 
 async fn fetch_avatar(user: &str, hash: &str) -> Option<Vec<u8>> {
     static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
-        reqwest::Client::builder().timeout(Duration::from_secs(3)).build().unwrap_or_default()
+        reqwest::Client::builder()
+            .timeout(Duration::from_secs(3))
+            .build()
+            .unwrap_or_default()
     });
     let safe = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
     if !safe(user) || !safe(hash) {
@@ -207,7 +263,13 @@ async fn fetch_avatar(user: &str, hash: &str) -> Option<Vec<u8>> {
 
 impl App {
     /// PNG and matching alt text for one member's rank card.
-    pub async fn rank_card(&self, guild: &str, user: &str, name: &str, avatar: Option<&str>) -> Result<(Vec<u8>, String)> {
+    pub async fn rank_card(
+        &self,
+        guild: &str,
+        user: &str,
+        name: &str,
+        avatar: Option<&str>,
+    ) -> Result<(Vec<u8>, String)> {
         let rank = self.rank(guild, user).await?;
         let settings: Arc<Settings> = self.settings(guild, "levels").await?;
         let lang = self.lang(guild).await?;
@@ -217,7 +279,11 @@ impl App {
             None => None,
         };
         let background = settings.str("card_background").to_owned();
-        let custom = if background == "custom" { self.background(guild).await? } else { None };
+        let custom = if background == "custom" {
+            self.background(guild).await?
+        } else {
+            None
+        };
         let alt = format!(
             "{name}: {} {level}, {} {}, {into} / {needed} XP",
             lang.t("level", "المستوى"),
@@ -238,7 +304,10 @@ impl App {
             accent: settings.int("card_accent") as u32,
             lang,
         };
-        let _slot = SLOTS.acquire().await.map_err(|e| Error::Internal(e.to_string()))?;
+        let _slot = SLOTS
+            .acquire()
+            .await
+            .map_err(|e| Error::Internal(e.to_string()))?;
         let image = tokio::task::spawn_blocking(move || png(&svg(&card)))
             .await
             .map_err(|e| Error::Internal(e.to_string()))??;
@@ -258,7 +327,11 @@ mod tests {
             needed: 695,
             total: 2180,
             place: 3,
-            badges: vec![if lang == Lang::Ar { "مساعد".into() } else { "Helper".into() }],
+            badges: vec![if lang == Lang::Ar {
+                "مساعد".into()
+            } else {
+                "Helper".into()
+            }],
             avatar: None,
             background: "slate".into(),
             custom: None,
@@ -269,7 +342,10 @@ mod tests {
 
     #[test]
     fn renders_both_languages_and_rejects_bad_images() {
-        for (lang, name, file) in [(Lang::En, "Layla <script>", "rank-en.png"), (Lang::Ar, "ليلى العتيبي", "rank-ar.png")] {
+        for (lang, name, file) in [
+            (Lang::En, "Layla <script>", "rank-en.png"),
+            (Lang::Ar, "ليلى العتيبي", "rank-ar.png"),
+        ] {
             let image = png(&svg(&card(lang, name))).unwrap();
             assert_eq!(image_mime(&image), Some("image/png"));
             assert!(image.len() > 3000);
