@@ -1,4 +1,4 @@
-// From https://www.cult-ui.com/docs/components/halo-toggle-group
+// Rim animation and backdrop blur removed for speed. From https://www.cult-ui.com/docs/components/halo-toggle-group
 "use client"
 
 /**
@@ -122,28 +122,18 @@ export function HaloToggleGroup({
           transition={{ duration: 0.25, ease: "easeOut" }}
         >
           <motion.div
-            animate={{ left: ["-5%", "75%", "-5%"] }}
-            className="-bottom-4 absolute h-14 w-44 blur-xl"
+                        className="-bottom-4 absolute h-14 w-44 blur-xl"
             style={{
+              left: "10%",
               background:
                 "linear-gradient(90deg, #ff0080, #7928ca, #00d4ff, #0070f3)",
             }}
-            transition={{
-              duration: reduceMotion ? 0.01 : 6,
-              ease: "easeInOut",
-              repeat: reduceMotion ? 0 : Number.POSITIVE_INFINITY,
-            }}
           />
           <motion.div
-            animate={{ left: ["65%", "10%", "65%"] }}
-            className="-bottom-3 absolute h-11 w-36 blur-lg"
+                        className="-bottom-3 absolute h-11 w-36 blur-lg"
             style={{
+              left: "55%",
               background: "linear-gradient(90deg, #ff4d4d, #f9cb28, #ff0080)",
-            }}
-            transition={{
-              duration: reduceMotion ? 0.01 : 5,
-              ease: "easeInOut",
-              repeat: reduceMotion ? 0 : Number.POSITIVE_INFINITY,
             }}
           />
         </motion.div>
@@ -154,7 +144,7 @@ export function HaloToggleGroup({
           "relative rounded-full border border-border/90",
           "shadow-[0_1px_0_rgba(255,255,255,0.1)_inset,0_1px_2px_rgba(0,0,0,0.04),0_4px_14px_rgba(0,0,0,0.05)]",
           "dark:border-border dark:shadow-[0_1px_0_rgba(255,255,255,0.06)_inset,0_1px_2px_rgba(0,0,0,0.35),0_4px_20px_rgba(0,0,0,0.35)]",
-          translucent && "backdrop-blur-xl backdrop-saturate-150"
+          ""
         )}
         style={{
           background: translucent

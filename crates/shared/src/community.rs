@@ -67,6 +67,7 @@ pub fn welcome_card(
     user: &str,
     server: &str,
     count: u64,
+    picture: Option<&str>,
 ) -> Result<Value> {
     let body = if join {
         format!(
@@ -93,7 +94,7 @@ pub fn welcome_card(
         )
     };
     Ok(ui::message(vec![ui::container(
-        vec![ui::text(&body)],
+        vec![crate::heading(&body, picture)],
         Some(settings.int("accent") as u32),
     )])?)
 }
@@ -126,14 +127,22 @@ impl App {
         };
         let data = self.discord.guild(guild).await?;
         let count = data["approximate_member_count"].as_u64().unwrap_or(0);
-        let mut card = welcome_card(&settings, join, user, str_of(&data, "name"), count)?;
+        let picture = self.avatar(guild, user).await;
+        let mut card = welcome_card(
+            &settings,
+            join,
+            user,
+            str_of(&data, "name"),
+            count,
+            picture.as_deref(),
+        )?;
         // Ping only the member being welcomed.
         card["allowed_mentions"] = json!({"parse": [], "users": [user]});
         self.discord.send(channel, card, vec![]).await?;
         Ok(())
     }
 
-    async fn require_text_channel(&self, guild: &str, channel: &str) -> Result<()> {
+    pub(crate) async fn require_text_channel(&self, guild: &str, channel: &str) -> Result<()> {
         let channels = self.discord.channels(guild).await?;
         if channels
             .iter()
@@ -182,29 +191,12 @@ impl App {
         let body = text_in(body, 1, 1500)?;
         let snapshot = Guild::load(self, guild).await?;
         let member = snapshot.require_member(self, actor).await?;
-        if !member.has(crate::perms::MANAGE_ROLES) {
-            return Err(denied(
-                "Manage Roles is required.",
-                "تحتاج صلاحية إدارة الرتب.",
-            ));
-        }
         if roles.is_empty() || roles.len() > 25 {
             return Err(invalid("Choose 1 to 25 roles.", "اختر من 1 إلى 25 رتبة."));
         }
         let mut options = vec![];
         for role in roles {
-            snapshot.check_assignable(role)?;
-            // Nobody may publish a role at or above their own.
-            let position = snapshot
-                .role(role)
-                .and_then(|r| r["position"].as_u64())
-                .unwrap_or(u64::MAX);
-            if !member.owner && position >= member.position {
-                return Err(denied(
-                    "A role is at or above your highest role.",
-                    "إحدى الرتب مساوية لرتبتك أو أعلى.",
-                ));
-            }
+            snapshot.check_grantable(&member, role)?;
             let name = snapshot.role(role).map_or("", |r| str_of(r, "name"));
             options.push(ui::option(
                 &name.chars().take(100).collect::<String>(),
@@ -252,37 +244,21 @@ impl App {
             .choices(0, if multiple { count } else { 1 });
         let card = ui::message(vec![ui::container(
             vec![
-                ui::text(&format!("## {title}\n{body}")),
+                crate::heading(&format!("## {title}\n{body}"), snapshot.icon().as_deref()),
+                ui::separator(false),
                 ui::row(vec![select]),
             ],
             None,
         )])?;
-        let mut edited = false;
-        if let Some(RolePanel {
-            message_id: Some(message),
-            channel_id,
-            ..
-        }) = previous
-            && channel_id == channel
-        {
-            match self
-                .discord
-                .edit_message(channel, &message, card.clone())
-                .await
-            {
-                Ok(()) => edited = true,
-                Err(Error::Discord(tidewire::Error::Api { status: 404, .. })) => {}
-                Err(e) => return Err(e),
-            }
-        }
-        if !edited {
-            let sent = self.discord.send(channel, card, vec![]).await?;
-            sqlx::query("UPDATE role_panels SET message_id=$2 WHERE id=$1")
-                .bind(id)
-                .bind(str_of(&sent, "id"))
-                .execute(&self.db)
-                .await?;
-        }
+        let message = previous
+            .filter(|p| p.channel_id == channel)
+            .and_then(|p| p.message_id);
+        let message = self.post(channel, message.as_deref(), card).await?;
+        sqlx::query("UPDATE role_panels SET message_id=$2 WHERE id=$1")
+            .bind(id)
+            .bind(message)
+            .execute(&self.db)
+            .await?;
         self.audit(guild, actor, "role_panel.published", &title)
             .await?;
         Ok(id)
@@ -407,13 +383,27 @@ impl App {
             "implemented" => lang.t("Implemented", "منفذ"),
             _ => lang.t("Open for votes", "مفتوح للتصويت"),
         };
-        let mut blocks = vec![ui::text(&format!(
-            "## {} {}\n{}\n-# <@{}> · {status}",
-            lang.t("Suggestion", "اقتراح"),
-            s.number,
-            s.body,
-            s.author_id
-        ))];
+        let picture = self.avatar(guild, &s.author_id).await;
+        let votes = s.up + s.down;
+        let mut blocks = vec![crate::heading(
+            &format!(
+                "## {} {}\n{}\n-# <@{}> · {status}",
+                lang.t("Suggestion", "اقتراح"),
+                s.number,
+                s.body,
+                s.author_id
+            ),
+            picture.as_deref(),
+        )];
+        if votes > 0 {
+            blocks.push(ui::separator(false));
+            blocks.push(ui::text(&format!(
+                "**{}%** {} · {votes} {}",
+                100 * s.up / votes,
+                lang.t("in favour", "مؤيد"),
+                lang.t("votes", "أصوات")
+            )));
+        }
         if !s.staff_note.is_empty() {
             blocks.push(ui::text(&format!(
                 "**{}**\n{}",
@@ -436,7 +426,12 @@ impl App {
             )
             .disabled(closed),
         ]));
-        Ok(ui::message(vec![ui::container(blocks, None)])?)
+        let accent = match s.status.as_str() {
+            "approved" | "implemented" => 0x2eb67d,
+            "rejected" => 0xd9534f,
+            _ => 0x5b7cfa,
+        };
+        Ok(ui::message(vec![ui::container(blocks, Some(accent))])?)
     }
 
     pub async fn suggest(&self, guild: &str, author: &str, body: &str) -> Result<i64> {
@@ -602,51 +597,92 @@ impl App {
 
     pub async fn giveaway_card(&self, g: &Giveaway) -> Result<Value> {
         let lang = self.lang(&g.guild_id).await?;
-        let mut body = format!(
-            "## {}\n{}: {}\n{}: {}",
-            g.prize,
+        let picture = Guild::load(self, &g.guild_id).await?.icon();
+        let open = g.status == "open";
+        let status = match g.status.as_str() {
+            "open" => format!(
+                "{} <t:{}:R> · <t:{}:f>",
+                lang.t("Ends", "ينتهي"),
+                g.ends_at,
+                g.ends_at
+            ),
+            "cancelled" => lang.t("Cancelled", "ألغي").to_owned(),
+            _ if g.drawn.is_empty() => lang
+                .t("Ended with no eligible entries", "انتهى دون مشاركات مؤهلة")
+                .to_owned(),
+            _ => {
+                let winners: Vec<String> = g.drawn.iter().map(|w| format!("<@{w}>")).collect();
+                format!("**{}** {}", lang.t("Won by", "فاز"), winners.join(", "))
+            }
+        };
+        let mut details = format!(
+            "**{}** {}\n**{}** {}\n**{}** <@{}>",
             lang.t("Winners", "الفائزون"),
             g.winners,
             lang.t("Entries", "المشاركات"),
-            g.entries
+            g.entries,
+            lang.t("Hosted by", "المستضيف"),
+            g.host_id
         );
         if let Some(role) = &g.required_role {
-            body.push_str(&format!("\n{}: <@&{role}>", lang.t("Requires", "يتطلب")));
+            details.push_str(&format!("\n**{}** <@&{role}>", lang.t("Requires", "يتطلب")));
         }
-        match g.status.as_str() {
-            "open" => body.push_str(&format!(
-                "\n{} <t:{}:R> · ID {}",
-                lang.t("Ends", "ينتهي"),
-                g.ends_at,
-                g.id
-            )),
-            "cancelled" => body.push_str(&format!("\n{}", lang.t("Cancelled", "ألغي"))),
-            _ if g.drawn.is_empty() => body.push_str(&format!(
-                "\n{}",
-                lang.t("Ended with no eligible entries", "انتهى دون مشاركات مؤهلة")
-            )),
-            _ => {
-                let winners: Vec<String> = g.drawn.iter().map(|w| format!("<@{w}>")).collect();
-                body.push_str(&format!(
-                    "\n**{}**: {}",
-                    lang.t("Won by", "فاز"),
-                    winners.join(", ")
-                ));
-            }
-        }
-        let enter = ui::button(
-            &format!("g:enter:{}", g.id),
-            lang.t("Enter", "شارك"),
-            ui::Style::Primary,
-        )
-        .disabled(g.status != "open");
+        let buttons = vec![
+            ui::button(
+                &format!("g:enter:{}", g.id),
+                lang.t("Enter", "شارك"),
+                ui::Style::Success,
+            )
+            .disabled(!open),
+            ui::button(
+                &format!("g:list:{}", g.id),
+                &format!("{} {}", lang.t("Entries", "المشاركات"), g.entries),
+                ui::Style::Secondary,
+            ),
+        ];
+        let accent = match g.status.as_str() {
+            "open" => 0xf2a93b,
+            "cancelled" => 0x6b7280,
+            _ => 0x2eb67d,
+        };
         Ok(ui::message(vec![ui::container(
-            vec![ui::text(&body), ui::row(vec![enter])],
-            None,
+            vec![
+                crate::heading(
+                    &format!("-# {}\n## {}\n{status}", lang.t("GIVEAWAY", "سحب"), g.prize),
+                    picture.as_deref(),
+                ),
+                ui::separator(false),
+                ui::text(&details),
+                ui::row(buttons),
+                ui::text(&format!("-# ID {}", g.id)),
+            ],
+            Some(accent),
         )])?)
     }
 
-    async fn refresh_giveaway(&self, g: &Giveaway) -> Result<()> {
+    pub async fn leave_giveaway(&self, guild: &str, id: i64, user: &str) -> Result<()> {
+        if self.giveaway(guild, id).await?.status != "open" {
+            return Err(denied("This giveaway has ended.", "انتهى هذا السحب."));
+        }
+        sqlx::query("DELETE FROM giveaway_entries WHERE giveaway_id=$1 AND user_id=$2")
+            .bind(id)
+            .bind(user)
+            .execute(&self.db)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn giveaway_entrants(&self, guild: &str, id: i64) -> Result<Vec<String>> {
+        self.giveaway(guild, id).await?;
+        Ok(sqlx::query_scalar(
+            "SELECT user_id FROM giveaway_entries WHERE giveaway_id=$1 ORDER BY user_id LIMIT 60",
+        )
+        .bind(id)
+        .fetch_all(&self.db)
+        .await?)
+    }
+
+    pub async fn refresh_giveaway(&self, g: &Giveaway) -> Result<()> {
         if let Some(message) = &g.message_id
             && let Err(error) = self
                 .discord
@@ -793,13 +829,15 @@ impl App {
         }
         let lang = self.lang(&g.guild_id).await?;
         let winners: Vec<String> = g.drawn.iter().map(|w| format!("<@{w}>")).collect();
-        let line = format!(
-            "{} **{}**: {}",
-            lang.t("Winners of", "الفائزون في"),
-            g.prize,
-            winners.join(", ")
-        );
-        let mut card = ui::message(vec![ui::text(&line)])?;
+        let mut card = ui::message(vec![ui::container(
+            vec![ui::text(&format!(
+                "## {}\n{} **{}**",
+                lang.t("Congratulations", "مبروك"),
+                winners.join(", "),
+                g.prize
+            ))],
+            Some(0x2eb67d),
+        )])?;
         card["allowed_mentions"] = json!({"parse": [], "users": g.drawn});
         self.discord.send(&g.channel_id, card, vec![]).await?;
         Ok(())

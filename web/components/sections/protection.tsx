@@ -4,7 +4,8 @@ import { FlaskConical } from "lucide-react";
 import { useState } from "react";
 import { ActionForm } from "@/components/action";
 import { Card, Empty, Fold, Person, Problems, Table, Time } from "@/components/bits";
-import { Area, channelOptions, Confirm, MultiPick, NumberField, roleOptions, Select, Text } from "@/components/fields";
+import { Area, Confirm, MultiPick, NumberField, roleOptions, Select, Text } from "@/components/fields";
+import { ChannelPick } from "@/components/pickers";
 import { SettingsForm } from "@/components/settings-form";
 import { Title } from "@/components/shell";
 import { StatusTag } from "@/components/ui/status-tag";
@@ -29,7 +30,7 @@ export function Protection({ guild, data }: { guild: string; data: Data }) {
             <Table head={[t("Date", "التاريخ"), t("Type", "النوع"), t("Actor", "المنفذ"), t("Detail", "التفاصيل"), t("Response", "الاستجابة")]}>
               {data.incidents.map((i, n) => (
                 <tr key={n}><td><Time at={i.at} /></td><td className="whitespace-nowrap">{i.kind}</td><td><Person id={i.actor} names={data.names} /></td><td dir="auto" className="min-w-48">{i.detail}</td>
-                  <td className="whitespace-nowrap">{i.response} {i.simulated && <span className="ms-1 rounded-md bg-white/8 px-1.5 py-0.5 text-xs text-muted-foreground">{t("Simulated", "محاكاة")}</span>}</td></tr>
+                  <td className="whitespace-nowrap">{i.response} {i.simulated && <span className="ms-1 rounded-md bg-foreground/8 px-1.5 py-0.5 text-xs text-muted-foreground">{t("Simulated", "محاكاة")}</span>}</td></tr>
               ))}
             </Table>
           )}
@@ -67,7 +68,7 @@ export function Automod({ guild, data }: { guild: string; data: AutomodData }) {
             <Select name="trigger" label={t("Trigger", "المشغل")} value="keyword" onChange={setTrigger} options={[{ value: "keyword", label: t("Blocked words", "كلمات محظورة") }, { value: "mention", label: t("Mention spam", "إغراق الإشارات") }, { value: "spam", label: t("Spam content", "محتوى مزعج") }]} />
             {trigger === "keyword" && <Area name="words" label={t("Blocked words, one per line", "الكلمات المحظورة، كلمة في كل سطر")} required />}
             {trigger === "mention" && <NumberField name="limit" label={t("Mention limit", "حد الإشارات")} value={5} min={1} max={50} />}
-            <Select name="alert_channel" label={t("Alert channel", "قناة التنبيه")} options={channelOptions(data.picks.channels, [0, 5])} none={t("None", "بدون")} />
+            <ChannelPick name="alert_channel" label={t("Alert channel", "قناة التنبيه")} channels={data.picks.channels} none={t("None", "بدون")} />
             <MultiPick name="exempt_roles" label={t("Exempt roles", "رتب مستثناة")} options={roleOptions(data.picks.roles)} value={[]} />
             <button className="btn btn-main justify-self-start">{t("Create rule", "أنشئ القاعدة")}</button>
           </ActionForm>

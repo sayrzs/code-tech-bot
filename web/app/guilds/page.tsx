@@ -1,40 +1,45 @@
-import { ArrowRight, Plus } from "lucide-react";
-import Link from "next/link";
-import { Avatar, Empty } from "@/components/bits";
+import { Inbox, Plus } from "lucide-react";
+import { Empty, GuildIcon } from "@/components/bits";
 import { PublicPage } from "@/components/public";
+import { NavLink } from "@/components/shell";
 import { api, getT } from "@/lib/api";
 import type { Site } from "@/lib/types";
 
 type Guild = { id: string; name: string; icon: string | null };
-
-function Icon({ guild }: { guild: Guild }) {
-  // eslint-disable-next-line @next/next/no-img-element
-  return guild.icon ? <img src={`https://cdn.discordapp.com/icons/${guild.id}/${guild.icon}.webp?size=96`} alt="" className="size-11 rounded-2xl" /> : <Avatar name={guild.name} className="size-11 rounded-2xl text-base" />;
-}
+type Listed = Guild & { open: number; manage: boolean };
 
 export default async function Servers({ searchParams }: { searchParams: Promise<{ problem?: string }> }) {
-  const t = await getT();
-  const { listed, addable, invite } = await api<{ listed: Guild[]; addable: Guild[]; invite: string }>("/api/guilds");
-  const denied = (await searchParams).problem === "access";
+  const [t, site, { listed, addable, invite }, { problem }] = await Promise.all([
+    getT(), api<Site>("/api/site"), api<{ listed: Listed[]; addable: Guild[]; invite: string }>("/api/guilds"), searchParams,
+  ]);
   return (
-    <PublicPage site={await api<Site>("/api/site")}>
+    <PublicPage site={site} wide>
       <h1 className="display text-4xl">{t("Your servers", "خوادمك")}</h1>
-      {denied && <p role="alert" className="mt-5 rounded-xl bg-warn/10 px-4 py-3 text-sm">{t("You do not have access to that page.", "ليس لديك حق الوصول إلى تلك الصفحة.")}</p>}
-      <div className="mt-8 grid gap-3">
-        {listed.length + addable.length === 0 && <Empty>{t("No server here grants you access. You need Manage Server, or a staff role configured by an administrator.", "لا يمنحك أي خادم هنا حق الوصول. تحتاج صلاحية إدارة الخادم أو رتبة طاقم يحددها مسؤول.")}</Empty>}
+      {problem === "access" && <p role="alert" className="mt-5 rounded-xl bg-warn/10 px-4 py-3 text-sm">{t("You do not have access to that page.", "ليس لديك حق الوصول إلى تلك الصفحة.")}</p>}
+      {listed.length + addable.length === 0 && <div className="mt-8"><Empty>{t("No server here grants you access. You need Manage Server, or a staff role configured by an administrator.", "لا يمنحك أي خادم هنا حق الوصول. تحتاج صلاحية إدارة الخادم أو رتبة طاقم يحددها مسؤول.")}</Empty></div>}
+      <ul className="mt-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
         {listed.map((guild) => (
-          <Link key={guild.id} href={`/guilds/${guild.id}`} className="group panel flex items-center gap-4 p-4 transition-[transform,background-color] duration-300 hover:-translate-y-0.5 hover:bg-raised">
-            <Icon guild={guild} /><b dir="auto" className="min-w-0 flex-1 truncate font-medium">{guild.name}</b>
-            <ArrowRight aria-hidden className="flip size-5 text-muted-foreground transition-[translate] duration-300 group-hover:translate-x-1 rtl:group-hover:-translate-x-1" />
-          </Link>
+          <li key={guild.id}>
+            <NavLink href={`/guilds/${guild.id}`} className="panel relative isolate flex h-40 flex-col justify-end overflow-hidden p-5 transition-[transform,border-color] duration-200 hover:-translate-y-1 hover:border-brand/50">
+              {/* The server's own icon, enlarged, colours the card. */}
+              <GuildIcon id={guild.id} name={guild.name} icon={guild.icon} className="absolute inset-0 -z-20 size-full scale-125 rounded-none opacity-35 blur-2xl" />
+              <span aria-hidden className="absolute inset-0 -z-10 bg-linear-to-t from-card via-card/70 to-transparent" />
+              <GuildIcon id={guild.id} name={guild.name} icon={guild.icon} className="mb-3 size-12 rounded-2xl text-lg" />
+              <b dir="auto" className="block truncate text-lg font-medium">{guild.name}</b>
+              <span className="flex items-center gap-1.5 text-sm text-muted-foreground"><Inbox aria-hidden className="size-3.5" />{guild.open} {t("open tickets", "تذاكر مفتوحة")}{!guild.manage && ` · ${t("Staff", "طاقم")}`}</span>
+            </NavLink>
+          </li>
         ))}
         {addable.map((guild) => (
-          <div key={guild.id} className="flex items-center gap-4 rounded-2xl border border-dashed p-4">
-            <Icon guild={guild} /><b dir="auto" className="min-w-0 flex-1 truncate font-medium text-muted-foreground">{guild.name}</b>
-            <a href={`${invite}&guild_id=${guild.id}`} className="btn"><Plus aria-hidden className="size-4" />{t("Add the bot", "أضف البوت")}</a>
-          </div>
+          <li key={guild.id}>
+            <a href={`${invite}&guild_id=${guild.id}`} className="group flex h-40 flex-col justify-end rounded-2xl border border-dashed p-5 transition-colors duration-200 hover:border-brand/60 hover:bg-card">
+              <GuildIcon id={guild.id} name={guild.name} icon={guild.icon} className="mb-3 size-12 rounded-2xl text-lg opacity-50 transition-opacity group-hover:opacity-100" />
+              <b dir="auto" className="block truncate text-lg font-medium text-muted-foreground">{guild.name}</b>
+              <span className="flex items-center gap-1.5 text-sm text-brand"><Plus aria-hidden className="size-3.5" />{t("Add the bot", "أضف البوت")}</span>
+            </a>
+          </li>
         ))}
-      </div>
+      </ul>
     </PublicPage>
   );
 }

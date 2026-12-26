@@ -24,6 +24,8 @@ use std::{
 
 type PendingLogins = HashMap<String, (Instant, Finish, String)>;
 type AccessCache = HashMap<(String, String), (Instant, Access)>;
+/// A value read from Discord for display, reused for a short time.
+type Recent<K, V> = Arc<Mutex<HashMap<K, (Instant, V)>>>;
 type GuildLists = HashMap<Vec<u8>, (Instant, Vec<tidewire::Value>)>;
 
 #[derive(Clone)]
@@ -38,6 +40,28 @@ pub struct Web {
     guild_lists: Arc<Mutex<GuildLists>>,
     rates: Arc<Mutex<HashMap<String, (Instant, u32)>>>,
     access: Arc<Mutex<AccessCache>>,
+    names: Recent<(String, String), String>,
+    picks: Recent<String, tidewire::Value>,
+}
+
+/// Read through a display cache. Never used for permission checks.
+fn recent<K: std::hash::Hash + Eq, V: Clone>(
+    cache: &Recent<K, V>,
+    key: &K,
+    secs: u64,
+) -> Option<V> {
+    lock(cache)
+        .get(key)
+        .filter(|(at, _)| at.elapsed() < Duration::from_secs(secs))
+        .map(|(_, value)| value.clone())
+}
+
+fn remember<K: std::hash::Hash + Eq, V>(cache: &Recent<K, V>, key: K, value: V) {
+    let mut map = lock(cache);
+    if map.len() >= 10_000 {
+        map.clear();
+    }
+    map.insert(key, (Instant::now(), value));
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -48,6 +72,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 #[derive(Clone)]
 pub struct Access {
     pub guild_name: String,
+    pub icon: Option<String>,
     pub manage: bool,
     pub moderator: bool,
     pub ticket_types: Vec<i64>,
@@ -221,6 +246,8 @@ impl Web {
             guild_lists: Default::default(),
             rates: Default::default(),
             access: Default::default(),
+            names: Default::default(),
+            picks: Default::default(),
         }
     }
 
@@ -324,6 +351,7 @@ impl Web {
         let manage = member.manages_guild();
         let access = Access {
             guild_name: snapshot.name().to_owned(),
+            icon: snapshot.data["icon"].as_str().map(str::to_owned),
             manage,
             moderator: is_moderator(&self.app, guild, &member).await?,
             ticket_types: self

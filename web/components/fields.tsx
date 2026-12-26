@@ -2,6 +2,7 @@
 
 import { Check, Search } from "lucide-react";
 import { useState } from "react";
+import { ChannelPick, RolePick } from "@/components/pickers";
 import { FloatingLabelInput } from "@/components/ui/floating-label";
 import { useT } from "@/lib/i18n";
 import type { Channel, Field, Picks, Role } from "@/lib/types";
@@ -50,7 +51,7 @@ export function Toggle({ name, label, on }: { name: string; label: string; on: b
       <input type="checkbox" name={name} defaultChecked={on} className="peer sr-only" />
       <span
         aria-hidden
-        className="relative h-6 w-10 shrink-0 rounded-full bg-white/10 transition-colors duration-200 after:absolute after:start-0.5 after:top-0.5 after:size-5 after:rounded-full after:bg-white after:transition-[translate,width] after:duration-300 after:ease-[cubic-bezier(.3,1.6,.5,1)] peer-checked:bg-brand peer-checked:after:translate-x-4 peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-ring peer-active:after:w-6 rtl:peer-checked:after:-translate-x-4"
+        className="relative h-6 w-10 shrink-0 rounded-full bg-foreground/10 transition-colors duration-200 after:absolute after:start-0.5 after:top-0.5 after:size-5 after:rounded-full after:bg-white after:transition-[translate,width] after:duration-300 after:ease-[cubic-bezier(.3,1.6,.5,1)] peer-checked:bg-brand peer-checked:after:translate-x-4 peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-ring peer-active:after:w-6 rtl:peer-checked:after:-translate-x-4"
       />
     </label>
   );
@@ -61,7 +62,7 @@ export function Color({ name, label, value, onChange }: { name: string; label: s
   return (
     <label className="flex cursor-pointer items-center justify-between gap-4 py-1.5 text-sm">
       {label}
-      <span className="relative flex items-center gap-2 rounded-lg border bg-white/[0.05] py-1 ps-1 pe-2.5 font-mono text-xs">
+      <span className="relative flex items-center gap-2 rounded-lg border bg-foreground/[0.05] py-1 ps-1 pe-2.5 font-mono text-xs">
         <span className="size-6 rounded-md" style={{ background: shown }} />
         <span dir="ltr">{shown}</span>
         <input
@@ -110,7 +111,7 @@ export function MultiPick({ name, label, options, value }: { name: string; label
   return (
     <fieldset>
       <legend className="label">{label} <span className="text-muted-foreground tabular-nums">({chosen.size})</span></legend>
-      <div className="rounded-xl bg-white/[0.05] p-2">
+      <div className="rounded-xl bg-foreground/[0.05] p-2">
         {all.length > 8 && (
           <div className="mb-2 flex items-center gap-2 px-1 text-muted-foreground">
             <Search className="size-3.5" aria-hidden />
@@ -158,8 +159,8 @@ export function SettingField({ field, picks, onChange }: { field: Field; picks: 
     case "para": return <Area name={key} label={label} value={field.value} max={field.max} onChange={report} />;
     case "int": return <NumberField name={key} label={label} value={field.value} min={field.min} max={field.max} />;
     case "color": return <Color name={key} label={label} value={field.value} onChange={report} />;
-    case "channel": return <Select name={key} label={label} options={channelOptions(picks.channels, field.types)} value={field.value} none={none} />;
-    case "role": return <Select name={key} label={label} options={roleOptions(picks.roles)} value={field.value} none={none} />;
+    case "channel": return <ChannelPick name={key} label={label} channels={picks.channels} types={field.types} value={field.value} none={none} />;
+    case "role": return <RolePick name={key} label={label} roles={picks.roles} value={field.value} none={none} />;
     case "channels": return <MultiPick name={key} label={label} options={channelOptions(picks.channels, field.types)} value={field.value} />;
     case "roles": return <MultiPick name={key} label={label} options={roleOptions(picks.roles)} value={field.value} />;
     case "users": return <Area name={key} label={`${label}. ${t("One user ID per line.", "معرف مستخدم في كل سطر.")}`} value={field.value.join("\n")} rows={3} ltr />;

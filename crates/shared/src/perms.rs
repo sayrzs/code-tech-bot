@@ -80,6 +80,17 @@ impl Member {
     }
 }
 
+pub fn avatar_url(user: &Value) -> String {
+    let id = str_of(user, "id");
+    match user["avatar"].as_str() {
+        Some(hash) => format!("https://cdn.discordapp.com/avatars/{id}/{hash}.png?size=512"),
+        None => format!(
+            "https://cdn.discordapp.com/embed/avatars/{}.png",
+            (id.parse::<u64>().unwrap_or(0) >> 22) % 6
+        ),
+    }
+}
+
 pub fn display_name(member: &Value) -> String {
     ["nick", "global_name", "username"]
         .iter()
@@ -90,14 +101,9 @@ pub fn display_name(member: &Value) -> String {
 
 impl Guild {
     pub async fn load(app: &App, id: &str) -> Result<Self> {
-        let data = app.discord.guild(id).await?;
-        let me = app.discord.me().await?;
-        let bot_id = str_of(&me, "id");
-        let raw = app
-            .discord
-            .member(id, bot_id)
-            .await?
-            .ok_or(crate::Error::NotFound)?;
+        let bot_id = str_of(app.me().await?, "id");
+        let (data, raw) = tokio::try_join!(app.discord.guild(id), app.discord.member(id, bot_id))?;
+        let raw = raw.ok_or(crate::Error::NotFound)?;
         let mut guild = Self {
             id: id.to_owned(),
             data,
@@ -116,6 +122,14 @@ impl Guild {
 
     pub fn name(&self) -> &str {
         str_of(&self.data, "name")
+    }
+
+    pub fn icon(&self) -> Option<String> {
+        let hash = self.data["icon"].as_str()?;
+        Some(format!(
+            "https://cdn.discordapp.com/icons/{}/{hash}.png?size=256",
+            self.id
+        ))
     }
 
     pub fn roles(&self) -> &[Value] {
@@ -256,6 +270,23 @@ impl Guild {
             ));
         }
         Ok(())
+    }
+
+    /// A role this member may hand out through the bot: assignable, and below their own highest role.
+    pub fn check_grantable(&self, member: &Member, role: &str) -> Result<()> {
+        self.check_assignable(role)?;
+        let position = self
+            .role(role)
+            .and_then(|r| r["position"].as_u64())
+            .unwrap_or(u64::MAX);
+        if member.has(MANAGE_ROLES) && (member.owner || position < member.position) {
+            Ok(())
+        } else {
+            Err(denied(
+                "You need Manage Roles, and the role must be below your highest one.",
+                "تحتاج إدارة الرتب، ويجب أن تكون الرتبة أدنى من أعلى رتبة لديك.",
+            ))
+        }
     }
 
     /// A role members may receive through panels, verification, rewards or welcome.

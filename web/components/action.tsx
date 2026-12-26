@@ -4,10 +4,12 @@ import { AnimatePresence, motion } from "motion/react";
 import { useRouter } from "next/navigation";
 import { createContext, Fragment, useCallback, useContext, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { useT } from "@/lib/i18n";
+import { cn } from "@/lib/utils";
 
 type Outcome = "ok" | "conflict" | "error";
 type Notice = { id: number; text: string; bad: boolean; retry?: () => void };
-type Run = (path: string, body: URLSearchParams | FormData, onDone?: (outcome: Outcome) => void) => Promise<Outcome>;
+type Done = (outcome: Outcome, revision?: number) => void;
+type Run = (path: string, body: URLSearchParams | FormData, onDone?: Done) => Promise<Outcome>;
 
 const ActionContext = createContext<Run>(async () => "error");
 export const useAction = () => useContext(ActionContext);
@@ -20,18 +22,18 @@ export function ActionProvider({ csrf, children }: { csrf: string; children: Rea
 
   const run: Run = useCallback(
     async (path, body, onDone) => {
-      const finish = (outcome: Outcome, text: string, retry?: () => void) => {
+      const finish = (outcome: Outcome, text: string, retry?: () => void, revision?: number) => {
         setNotice({ id: Date.now(), text, bad: outcome !== "ok", retry });
-        onDone?.(outcome);
+        onDone?.(outcome, revision);
         return outcome;
       };
       if (body instanceof FormData) body.set("csrf", csrf);
       try {
         const response = await fetch(path, { method: "POST", body, headers: { "x-csrf-token": csrf } });
-        const result = (await response.json().catch(() => ({}))) as { ok?: string; error?: string };
+        const result = (await response.json().catch(() => ({}))) as { ok?: string; error?: string; revision?: number };
         if (response.ok) {
           router.refresh();
-          return finish("ok", result.ok ?? t("Done.", "تم."));
+          return finish("ok", result.ok ?? t("Done.", "تم."), undefined, result.revision);
         }
         const fallback = t("That did not work.", "لم ينجح ذلك.");
         if (response.status === 401) return finish("error", t("Your session ended. Sign in again.", "انتهت جلستك. سجل الدخول مجددا."));
@@ -90,6 +92,10 @@ type ActionFormProps = {
   children: ReactNode;
 };
 
+const Touch = createContext<() => void>(() => {});
+/** For controls that are not native inputs: tells the form it has unsaved edits. */
+export const useTouch = () => useContext(Touch);
+
 export function ActionForm({ path, hidden, revision, clears, guards, upload, className, children }: ActionFormProps) {
   const run = useAction();
   const [busy, setBusy] = useState(false);
@@ -98,8 +104,11 @@ export function ActionForm({ path, hidden, revision, clears, guards, upload, cla
   const [round, setRound] = useState(0);
   const form = useRef<HTMLFormElement>(null);
 
-  // Newer values replace the fields only when nothing typed here would be lost.
-  if (!dirty && base !== revision) setBase(revision);
+  // Someone else saved: show their values, unless something typed here would be lost.
+  if (!dirty && revision !== undefined && base !== undefined && revision > base) {
+    setBase(revision);
+    setRound(round + 1);
+  }
 
   useEffect(() => {
     if (!guards || !dirty) return;
@@ -115,18 +124,22 @@ export function ActionForm({ path, hidden, revision, clears, guards, upload, cla
     if (base !== undefined) data.set("revision", String(base));
     const body = upload ? data : new URLSearchParams([...data].map(([key, value]) => [key, String(value)]));
     setBusy(true);
-    await run(path, body, (outcome) => {
+    await run(path, body, (outcome, saved) => {
       if (outcome !== "ok") return;
       setDirty(false);
+      // Carry on from our own save at once; waiting for the reload made the next save look stale.
+      if (base !== undefined) setBase(saved ?? base + 1);
       if (clears) setRound((n) => n + 1);
     });
     setBusy(false);
   };
 
   return (
-    <form ref={form} onSubmit={submit} onChange={() => setDirty(true)} aria-busy={busy} className={className}>
+    <form ref={form} onSubmit={submit} onChange={() => setDirty(true)} aria-busy={busy} data-dirty={dirty || undefined} className={cn("group/form", className)}>
       <fieldset disabled={busy} className="contents">
-        <Fragment key={`${base}-${round}`}>{children}</Fragment>
+        <Touch.Provider value={() => setDirty(true)}>
+          <Fragment key={round}>{children}</Fragment>
+        </Touch.Provider>
       </fieldset>
     </form>
   );

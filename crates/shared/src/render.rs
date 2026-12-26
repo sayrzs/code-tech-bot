@@ -195,9 +195,16 @@ pub fn svg(card: &Card) -> String {
     let fill = (666 * card.into.clamp(0, card.needed) / card.needed.max(1)) as i32;
     let _ = write!(
         out,
-        r##"<rect x="220" y="152" width="666" height="14" rx="3" fill="{muted}" opacity="0.28"/><rect x="{}" y="152" width="{fill}" height="14" rx="3" fill="{accent}"/>"##,
-        if rtl { 934 - 220 - fill } else { 220 }
+        r##"<rect x="220" y="152" width="666" height="14" rx="3" fill="{muted}" opacity="0.28"/>"##
     );
+    // A zero width is not a valid rectangle.
+    if fill > 0 {
+        let _ = write!(
+            out,
+            r#"<rect x="{}" y="152" width="{fill}" height="14" rx="3" fill="{accent}"/>"#,
+            if rtl { 934 - 220 - fill } else { 220 }
+        );
+    }
     if rtl {
         // The track is mirrored with the fill.
         out = out.replace(

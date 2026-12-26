@@ -47,7 +47,7 @@ export function TicketDesk({ guild, data }: { guild: string; data: TicketDetail 
         <div className="grid gap-4">
           <section className="panel animate-rise overflow-hidden">
             {data.answers.length > 0 && (
-              <dl className="grid gap-3 border-b bg-white/[0.02] p-5 text-sm">
+              <dl className="grid gap-3 border-b bg-foreground/[0.02] p-5 text-sm">
                 {data.answers.map(([question, answer], i) => <div key={i}><dt dir="auto" className="text-muted-foreground">{question}</dt><dd dir="auto" className="mt-0.5 whitespace-pre-line wrap-break-word">{answer}</dd></div>)}
               </dl>
             )}
@@ -154,8 +154,8 @@ function Chat({ guild, data, messages }: { guild: string; data: TicketDetail; me
             <motion.li key={m.id} layout="position" initial={{ opacity: 0, y: 16, scale: 0.97 }} animate={{ opacity: 1, y: 0, scale: 1 }} transition={{ type: "spring", stiffness: 400, damping: 30 }} className="flex gap-3 text-sm">
               <Avatar name={m.author} className="size-8" />
               <div className="min-w-0">
-                <b dir="auto" className="font-medium">{m.author}</b>{m.bot && <span className="ms-1.5 rounded bg-white/10 px-1 text-[10px]">APP</span>}
-                <p dir="auto" className="mt-0.5 whitespace-pre-line text-neutral-300 wrap-break-word">{m.text}</p>
+                <b dir="auto" className="font-medium">{m.author}</b>{m.bot && <span className="ms-1.5 rounded bg-foreground/10 px-1 text-[10px]">APP</span>}
+                <p dir="auto" className="mt-0.5 whitespace-pre-line text-foreground/80 wrap-break-word">{m.text}</p>
                 {m.files > 0 && <p className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground"><Paperclip aria-hidden className="size-3.5" />{m.files} {t("attachments", "مرفقات")}</p>}
               </div>
             </motion.li>

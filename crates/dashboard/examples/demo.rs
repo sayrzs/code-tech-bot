@@ -3,7 +3,9 @@
 //! Needs DATABASE_URL pointing at an empty, disposable database.
 use guild_dashboard::{Web, router, testing::TestProvider};
 use guild_shared::{
-    App, connect,
+    App,
+    applications::FormInput,
+    connect,
     discord::fake::*,
     migrate,
     moderation::{Kind, Sanction},
@@ -170,5 +172,28 @@ async fn seed(app: &App) -> Result<(), Box<dyn std::error::Error + Send + Sync>>
         "A weekly thread for sharing work in progress",
     )
     .await?;
+    let form = FormInput {
+        title: "Staff application".into(),
+        description: "Help us look after the community.".into(),
+        accent: 0x5b7cfa,
+        questions: vec![
+            "Why do you want to join?".into(),
+            "Your time zone | short".into(),
+            "Experience | one: None, Some, A lot".into(),
+        ],
+        channel: GENERAL.into(),
+        review_channel: LOGS.into(),
+        reviewer_roles: vec![MOD_ROLE.into()],
+        cooldown_days: 7,
+        enabled: true,
+        ..Default::default()
+    };
+    let form = app.save_form(GUILD, ADMIN, None, form).await?;
+    app.application_page(GUILD, form, AGENT, true).await?;
+    let answers = ["I like helping people.", "UTC+3", "Some"].map(str::to_owned);
+    app.answer_application(GUILD, form, AGENT, 0, answers.into())
+        .await?;
+    app.create_giveaway(GUILD, ADMIN, GENERAL, "One month of Nitro", 2, 86_400, None)
+        .await?;
     Ok(())
 }

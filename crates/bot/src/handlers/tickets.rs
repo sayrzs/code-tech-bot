@@ -249,11 +249,11 @@ pub(super) async fn setup_component(i: &In<'_>, action: &str, args: &[&str]) -> 
                     text_field(
                         "questions",
                         i.t(
-                            "Intake questions, one per line (up to 5)",
-                            "أسئلة الاستقبال، سؤال بكل سطر",
+                            "Questions, one per line (up to 5)",
+                            "الأسئلة، سؤال بكل سطر (حتى 5)",
                         ),
                         &t.questions.join("\n"),
-                        250,
+                        1500,
                         true,
                         false,
                     ),
@@ -427,11 +427,7 @@ fn intake(i: &In<'_>, kind: &TicketType) -> Result<Reply> {
             true,
         )]
     } else {
-        kind.questions
-            .iter()
-            .enumerate()
-            .map(|(n, q)| text_field(&format!("q{n}"), q, "", 1000, true, true))
-            .collect()
+        super::applications::fields(&kind.questions)?
     };
     i.modal(&format!("t:intake:{}", kind.id), &kind.name, fields)
 }
@@ -631,10 +627,16 @@ pub(super) async fn component(i: &In<'_>, action: &str, args: &[&str]) -> Result
         }
         "intake" => {
             let kind = number(args.first().copied())?;
-            let answers = (0..5)
-                .map(|n| i.field(&format!("q{n}")).to_owned())
-                .filter(|a| !a.is_empty())
-                .collect();
+            let lines = i.app.ticket_type(i.guild, kind).await?.questions;
+            let answers = if lines.is_empty() {
+                vec![i.field("q0").to_owned()]
+            } else {
+                lines
+                    .iter()
+                    .enumerate()
+                    .map(|(n, line)| super::applications::answer(i, line, &format!("q{n}")))
+                    .collect::<Result<_>>()?
+            };
             match i
                 .app
                 .open_ticket(i.guild, i.user, kind, answers, i.key())

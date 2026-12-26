@@ -29,7 +29,7 @@ export function History({ data }: { data: HistoryData }) {
           <Fold key={i} summary={<><b className="font-medium">{x.module}</b><span className="text-muted-foreground tabular-nums">{t("revision", "مراجعة")} {x.revision}</span><Person id={x.actor} names={data.names} /><Time at={x.at} relative /></>}>
             <dl dir="ltr" className="grid gap-2 font-mono text-xs">
               {x.changes.map((c) => (
-                <div key={c.field} className="grid gap-1 rounded-xl bg-white/[0.04] p-3 sm:grid-cols-[10rem_1fr]">
+                <div key={c.field} className="grid gap-1 rounded-xl bg-foreground/[0.04] p-3 sm:grid-cols-[10rem_1fr]">
                   <dt className="text-muted-foreground">{c.field}</dt>
                   <dd className="wrap-anywhere"><del className="text-bad/80 no-underline">{JSON.stringify(c.before) ?? "null"}</del><br /><ins className="text-brand no-underline">{JSON.stringify(c.after)}</ins></dd>
                 </div>

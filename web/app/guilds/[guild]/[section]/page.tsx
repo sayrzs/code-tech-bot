@@ -9,7 +9,7 @@ type Props = { params: Promise<{ guild: string; section: string }>; searchParams
 const PAGES: Record<string, ComponentType<{ guild: string; data: never; query: Record<string, string> }>> = {
   tickets: sections.Tickets, panels: sections.Panels, cases: sections.Cases, reports: sections.Reports, protection: sections.Protection,
   automod: sections.Automod, logging: sections.Logging, welcome: sections.Welcome, roles: sections.Roles, verification: sections.Verification,
-  levels: sections.Levels, giveaways: sections.Giveaways, suggestions: sections.Suggestions, general: sections.General, history: sections.History,
+  levels: sections.Levels, applications: sections.Applications, giveaways: sections.Giveaways, suggestions: sections.Suggestions, general: sections.General, history: sections.History,
 };
 
 export default async function Page({ params, searchParams }: Props) {

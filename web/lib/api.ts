@@ -25,6 +25,13 @@ export async function getLang(): Promise<Lang> {
   return chosen.startsWith("ar") ? "ar" : "en";
 }
 
+export const THEMES = ["aurora", "midnight", "ember", "rose", "light"] as const;
+
+export async function getTheme(): Promise<string> {
+  const chosen = (await cookies()).get("theme")?.value;
+  return THEMES.find((theme) => theme === chosen) ?? "aurora";
+}
+
 export async function getT(): Promise<T> {
   const lang = await getLang();
   return (en, ar) => (lang === "ar" ? ar : en);

@@ -5,10 +5,10 @@ export type Site = {
   commands: { name: string; text: string }[]; username: string | null; csrf: string | null;
 };
 export type Shell = {
-  id: string; name: string; brand: string; username: string; csrf: string;
+  id: string; name: string; icon: string | null; brand: string; username: string; csrf: string;
   manage: boolean; moderate: boolean; support: boolean;
 };
-export type Channel = { id: string; name: string; type: number };
+export type Channel = { id: string; name: string; type: number; parent: string | null };
 export type Role = { id: string; name: string; color: number };
 export type Picks = { channels: Channel[]; roles: Role[] };
 
@@ -29,7 +29,18 @@ export type Form = { module: string; title: string; revision: number; fields: Fi
 export type Case = { number: number; kind: string; target: string; actor: string; reason: string; status: string; at: number };
 export type Overview = {
   health: Health; names?: Names; cases?: Case[]; problems?: string[];
+  guild: { name: string; icon: string | null; banner: string | null; members: number | null; online: number | null; roles: number };
   tickets?: { open: number; unclaimed: number; response: number | null; daily: { at: number; count: number }[] };
+  modules?: { module: string; on: boolean }[];
+  steps?: { types: boolean; panels: boolean; logs: boolean; moderators: boolean };
+};
+export type ApplicationForm = {
+  id: number; revision: number; title: string; description: string; accent: number; questions: string[]; channel: string; review_channel: string;
+  reviewer_roles: string[]; accept_role: string | null; cooldown_days: number; enabled: boolean;
+};
+export type Applications = {
+  names: Names; picks: Picks; forms: ApplicationForm[];
+  list: { id: number; form: number; user: string; answers: [string, string][]; status: string; decision: string; at: number }[];
 };
 export type Ticket = {
   id: number; number: number; type: number; opener: string; status: string; priority: number; claimed_by: string | null; at: number;

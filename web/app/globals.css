@@ -6,23 +6,32 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
-:root {
-  --background: #090b10;
-  --card: #10131a;
-  --raised: #181c25;
-  --foreground: #eceef4;
-  --muted: #1b202a;
-  --muted-foreground: #969daf;
-  --border: #ffffff17;
-  --ring: #56d6b4;
-  --brand: #56d6b4;
-  --warn: #f4b860;
-  --bad: #ff7d85;
+:root, [data-theme="aurora"] {
+  --background: #090b10; --main: #0d1016; --card: #12161e; --raised: #1a1f29; --foreground: #eceef4; --muted: #1d232e; --muted-foreground: #98a0b3;
+  --border: #ffffff16; --ring: #56d6b4; --brand: #56d6b4; --warn: #f4b860; --bad: #ff7d85;
   color-scheme: dark;
+}
+[data-theme="midnight"] {
+  --background: #070914; --main: #0b0e1d; --card: #11152a; --raised: #191e39; --foreground: #edefff; --muted: #1c2242; --muted-foreground: #989fc6;
+  --border: #aab4ff1f; --ring: #7c9bff; --brand: #7c9bff;
+}
+[data-theme="ember"] {
+  --background: #100b09; --main: #150f0c; --card: #1c1511; --raised: #271d17; --foreground: #f7efe9; --muted: #2c211a; --muted-foreground: #b3a093;
+  --border: #ffd9c01a; --ring: #ff9a5c; --brand: #ff9a5c;
+}
+[data-theme="rose"] {
+  --background: #0f090e; --main: #140d13; --card: #1c131a; --raised: #281b25; --foreground: #f8eef5; --muted: #2e1f2a; --muted-foreground: #b59bab;
+  --border: #ffc9e81a; --ring: #f58ac0; --brand: #f58ac0;
+}
+[data-theme="light"] {
+  --background: #eef0f3; --main: #f8f9fb; --card: #ffffff; --raised: #ffffff; --foreground: #14181f; --muted: #e6e9ee; --muted-foreground: #5a6475;
+  --border: #0f172a1a; --ring: #0c8f71; --brand: #0c8f71; --warn: #9a6200; --bad: #c62f3b;
+  color-scheme: light;
 }
 
 @theme inline {
   --color-background: var(--background);
+  --color-main: var(--main);
   --color-card: var(--card);
   --color-raised: var(--raised);
   --color-foreground: var(--foreground);
@@ -38,12 +47,14 @@
 }
 
 @keyframes rise { from { opacity: 0; transform: translateY(10px); } }
-@keyframes twinkle { 50% { opacity: 0.15; } }
+@keyframes twinkle { 50% { opacity: 0.35; } }
+@keyframes drift-a { to { transform: translate3d(14%, 18%, 0) scale(1.15, 0.8); } }
+@keyframes drift-b { to { transform: translate3d(-12%, 14%, 0) scale(0.85, 1.25); } }
 @keyframes grow { from { transform: scaleY(0); } }
 
 @layer base {
   * { border-color: var(--border); }
-  html { scroll-behavior: smooth; scrollbar-color: #ffffff2b transparent; }
+  html { scroll-behavior: smooth; scrollbar-color: color-mix(in srgb, var(--foreground) 20%, transparent) transparent; }
   body { background: var(--background); color: var(--foreground); font-family: var(--font-sans); -webkit-font-smoothing: antialiased; }
   button:not(:disabled), select, summary { cursor: pointer; }
   :focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
@@ -54,12 +65,12 @@
   .display { font-weight: 600; letter-spacing: -0.045em; line-height: 1; text-wrap: balance; }
   :dir(rtl) .display { letter-spacing: 0; line-height: 1.25; }
   .btn { @apply inline-flex h-10 shrink-0 items-center justify-center gap-2 rounded-xl border bg-raised px-4 text-sm font-medium whitespace-nowrap transition-[transform,background-color,border-radius] duration-200 hover:bg-muted active:scale-[0.97] disabled:pointer-events-none disabled:opacity-50; }
-  .btn-main { @apply border-transparent bg-foreground text-background hover:bg-white; }
+  .btn-main { @apply border-transparent bg-foreground text-background hover:opacity-90; }
   .btn-bad { @apply border-bad/30 bg-bad/10 text-bad hover:bg-bad/20; }
   .btn-ghost { @apply border-transparent bg-transparent text-muted-foreground hover:bg-muted hover:text-foreground; }
   .btn-sm { @apply h-8 rounded-lg px-3 text-[13px]; }
-  .field { @apply w-full rounded-[10px] border border-transparent bg-white/[0.05] px-3 py-2.5 text-sm transition-colors placeholder:text-muted-foreground focus:border-ring focus:outline-none; }
-  .label { @apply mb-1.5 block text-[13px] text-neutral-300; }
+  .field { @apply w-full rounded-[10px] border border-transparent bg-foreground/[0.06] px-3 py-2.5 text-sm transition-colors placeholder:text-muted-foreground focus:border-ring focus:outline-none; }
+  .label { @apply mb-1.5 block text-[13px] text-foreground/80; }
   .panel { @apply rounded-2xl border bg-card; }
   /* Wide content scrolls inside its own box instead of stretching the page. */
   .grid > *, .flex > * { min-width: 0; }

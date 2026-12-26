@@ -22,8 +22,8 @@ const states = (t: T): Record<string, TagState> => ({
   denied: { label: t("Denied", "مرفوض"), tone: "red", kind: "failed" },
   implemented: { label: t("Implemented", "منفذ"), tone: "teal", kind: "done" },
   rejected: { label: t("Rejected", "مرفوض"), tone: "red", kind: "failed" },
-  running: { label: t("Running", "جار"), tone: "blue", kind: "busy" },
-  ended: { label: t("Ended", "انتهى"), tone: "neutral", kind: "done" },
+  drawn: { label: t("Drawn", "تم السحب"), tone: "green", kind: "done" },
+  accepted: { label: t("Accepted", "مقبول"), tone: "green", kind: "done" },
   cancelled: { label: t("Cancelled", "ملغى"), tone: "neutral", kind: "failed" },
 });
 
@@ -87,6 +87,12 @@ export function Avatar({ name, className }: { name: string; className?: string }
   );
 }
 
+export function GuildIcon({ id, name, icon, className }: { id: string; name: string; icon: string | null; className?: string }) {
+  if (!icon) return <Avatar name={name} className={className} />;
+  // eslint-disable-next-line @next/next/no-img-element
+  return <img src={`https://cdn.discordapp.com/icons/${id}/${icon}.webp?size=128`} alt="" decoding="async" className={cn("size-7 shrink-0 object-cover", className)} />;
+}
+
 export function Person({ id, names }: { id: string; names: Record<string, string> }) {
   const name = names[id] ?? id;
   return <span className="inline-flex min-w-0 items-center gap-2"><Avatar name={name} className="size-6 text-[11px]" /><span dir="auto" className="truncate">{name}</span></span>;
@@ -107,7 +113,7 @@ export const Empty = ({ children }: { children: ReactNode }) => <p className="ro
 export function Fold({ summary, open, children }: { summary: ReactNode; open?: boolean; children: ReactNode }) {
   return (
     <details open={open} className="group border-b transition-colors last:border-0 [interpolate-size:allow-keywords] details-content:h-0 details-content:overflow-clip details-content:transition-[height,content-visibility] details-content:transition-discrete details-content:duration-300 open:details-content:h-auto">
-      <summary className="flex min-h-13 list-none items-center gap-3 rounded-lg px-1 py-2.5 text-sm hover:bg-white/[0.02] [&::-webkit-details-marker]:hidden">
+      <summary className="flex min-h-13 list-none items-center gap-3 rounded-lg px-1 py-2.5 text-sm hover:bg-foreground/[0.02] [&::-webkit-details-marker]:hidden">
         <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1.5">{summary}</span>
         <ChevronDown aria-hidden className="size-4 shrink-0 text-muted-foreground transition-transform duration-300 group-open:rotate-180" />
       </summary>

@@ -3,6 +3,7 @@
 use guild_bot::{Reply, events, handlers, manifest};
 use guild_shared::{
     App,
+    applications::FormInput,
     discord::fake::*,
     protection::Windows,
     tickets::{Opened, TypeInput},
@@ -1067,4 +1068,115 @@ async fn owner_is_told_once_per_real_start(db: PgPool) {
         .unwrap();
     start().await;
     assert!(w.fake.state().dms.is_empty());
+}
+
+#[sqlx::test(migrations = "../shared/migrations")]
+async fn applications_from_form_to_role(db: PgPool) {
+    let w = World::new(db);
+    let input = |questions: Vec<String>, role: &str| FormInput {
+        title: "Staff".into(),
+        questions,
+        channel: GENERAL.into(),
+        review_channel: LOGS.into(),
+        reviewer_roles: vec![SUPPORT_ROLE.into()],
+        accept_role: Some(role.into()),
+        enabled: true,
+        ..Default::default()
+    };
+    let mut lines: Vec<String> = (1..=5).map(|n| format!("Question {n} | short")).collect();
+    lines.push("Region | one: EU, US".into());
+    // Only managers save forms, and never with a privileged role.
+    let save = |actor, role| {
+        w.app
+            .save_form(GUILD, actor, None, input(lines.clone(), role))
+    };
+    assert!(save(AGENT, PLAIN_ROLE).await.is_err());
+    assert!(save(ADMIN, ADMIN_ROLE).await.is_err());
+    let form = save(ADMIN, PLAIN_ROLE).await.unwrap();
+
+    let start = w
+        .click(MEMBER, GENERAL, &format!("a:start:{form}"), &[])
+        .await
+        .unwrap();
+    assert!(
+        matches!(&start, Reply::Modal(m) if m["data"]["components"].as_array().unwrap().len() == 5)
+    );
+    let first: Vec<(String, Value)> = (0..5).map(|n| (format!("q{n}"), json!("answer"))).collect();
+    let first: Vec<(&str, Value)> = first.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+    let page = format!("a:page:{form}:0");
+    w.submit(MEMBER, &page, &first).await.unwrap();
+    assert!(
+        w.submit(MEMBER, &page, &first).await.is_err(),
+        "a page counts once"
+    );
+    let last = format!("a:page:{form}:5");
+    assert!(
+        w.submit(MEMBER, &last, &[("q0", json!("Moon"))])
+            .await
+            .is_err()
+    );
+    w.submit(MEMBER, &last, &[("q0", json!("EU"))])
+        .await
+        .unwrap();
+    assert!(
+        w.click(MEMBER, GENERAL, &format!("a:start:{form}"), &[])
+            .await
+            .is_err(),
+        "one at a time"
+    );
+
+    let list = w.app.applications(GUILD).await.unwrap();
+    assert_eq!((list.len(), list[0].status.as_str()), (1, "open"));
+    assert_eq!(list[0].answers.as_array().unwrap().len(), 6);
+    assert_eq!(w.fake.state().messages[LOGS].len(), 1);
+
+    let decide = format!("a:decide:{}:accept", list[0].id);
+    assert!(
+        w.submit(MEMBER, &decide, &[]).await.is_err(),
+        "not a reviewer"
+    );
+    w.submit(AGENT, &decide, &[("note", json!("Welcome"))])
+        .await
+        .unwrap();
+    assert!(w.submit(AGENT, &decide, &[]).await.is_err(), "decided once");
+    let roles = roles_of(&w.fake, MEMBER);
+    assert!(roles.as_array().unwrap().contains(&json!(PLAIN_ROLE)));
+    let (to, card) = w.fake.state().dms.pop().unwrap();
+    assert!(to == MEMBER && card.to_string().contains("Welcome"));
+}
+
+#[sqlx::test(migrations = "../shared/migrations")]
+async fn giveaway_form_entries_and_leaving(db: PgPool) {
+    let w = World::new(db);
+    let form = w
+        .command(
+            ADMIN,
+            "giveaway",
+            json!([{"name": "create", "type": 1, "options": []}]),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(form, Reply::Modal(_)));
+    let fields = [
+        ("prize", json!("Nitro")),
+        ("winners", json!("1")),
+        ("minutes", json!("60")),
+        ("channel", json!([])),
+        ("role", json!([])),
+    ];
+    assert!(w.submit(MEMBER, "g:new:0", &fields).await.is_err());
+    w.submit(ADMIN, "g:new:0", &fields).await.unwrap();
+    let id = w.app.giveaways(GUILD).await.unwrap()[0].id;
+    let entries = async || w.app.giveaway(GUILD, id).await.unwrap().entries;
+    w.click(MEMBER, GENERAL, &format!("g:enter:{id}"), &[])
+        .await
+        .unwrap();
+    assert_eq!(entries().await, 1);
+    w.click(AGENT, GENERAL, &format!("g:list:{id}"), &[])
+        .await
+        .unwrap();
+    w.click(MEMBER, GENERAL, &format!("g:leave:{id}"), &[])
+        .await
+        .unwrap();
+    assert_eq!(entries().await, 0);
 }

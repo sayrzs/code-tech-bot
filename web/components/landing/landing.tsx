@@ -35,12 +35,13 @@ export function Landing({ site, next, problem }: { site: Site; next: string; pro
   const actions = (
     <div className="flex flex-wrap justify-center gap-3">
       <a href={site.invite} className="btn btn-main group h-12 rounded-full px-6 text-[15px] hover:rounded-2xl">{t("Add to Discord", "أضفه إلى Discord")}<ArrowRight aria-hidden className="flip size-4 transition-[translate] duration-300 group-hover:translate-x-1 rtl:group-hover:-translate-x-1" /></a>
-      <a href={enter} className="btn h-12 rounded-full border-white/20 bg-white/10 px-6 text-[15px] backdrop-blur hover:rounded-2xl hover:bg-white/20">{signedIn ? t("Open dashboard", "افتح لوحة التحكم") : t("Sign in with Discord", "الدخول عبر Discord")}</a>
+      <a href={enter} className="btn h-12 rounded-full border-white/20 bg-white/10 px-6 text-[15px] hover:rounded-2xl hover:bg-white/20">{signedIn ? t("Open dashboard", "افتح لوحة التحكم") : t("Sign in with Discord", "الدخول عبر Discord")}</a>
     </div>
   );
   return (
     <TooltipProvider>
-      <header className="fixed inset-x-0 top-4 z-40 mx-auto flex h-14 w-[min(66rem,calc(100%-1.5rem))] items-center gap-1 rounded-2xl border bg-background/70 ps-4 pe-2 backdrop-blur-xl">
+      <div data-theme="aurora" className="dark bg-background text-foreground">
+      <header className="fixed inset-x-0 top-4 z-40 mx-auto flex h-14 w-[min(66rem,calc(100%-1.5rem))] items-center gap-1 rounded-2xl border bg-background/90 ps-4 pe-2">
         <Link href="/" className="me-3 flex min-w-0 items-center gap-2.5 font-medium"><Mark alive /><span className="truncate">{site.brand}</span></Link>
         <nav aria-label={t("Site", "الموقع")} className="hidden md:flex">
           {[["#features", t("Features", "الميزات")], ["#commands", t("Commands", "الأوامر")], ["#pricing", t("Pricing", "الأسعار")], ["/status", t("Status", "الحالة")]].map(([href, label]) => <a key={href} href={href} className="btn btn-ghost btn-sm">{label}</a>)}
@@ -64,7 +65,7 @@ export function Landing({ site, next, problem }: { site: Site; next: string; pro
               <span aria-hidden className="block">
                 <span className="relative block h-[1.15em] overflow-visible">
                   <AnimatePresence initial={false}>
-                    <motion.span key={word} className="absolute inset-x-0 block" initial={{ opacity: 0, y: "0.45em", filter: "blur(14px)", scale: 0.94 }} animate={{ opacity: 1, y: 0, filter: "blur(0px)", scale: 1 }} exit={{ opacity: 0, y: "-0.45em", filter: "blur(14px)", scale: 0.94 }} transition={{ type: "spring", stiffness: 170, damping: 22 }}>
+                    <motion.span key={word} className="absolute inset-x-0 block" initial={{ opacity: 0, y: "0.45em", filter: "blur(6px)", scale: 0.94 }} animate={{ opacity: 1, y: 0, filter: "blur(0px)", scale: 1 }} exit={{ opacity: 0, y: "-0.45em", filter: "blur(6px)", scale: 0.94 }} transition={{ type: "spring", stiffness: 170, damping: 22 }}>
                       {word}{t(",", "")}
                     </motion.span>
                   </AnimatePresence>
@@ -115,6 +116,7 @@ export function Landing({ site, next, problem }: { site: Site; next: string; pro
         </div>
         <p aria-hidden className="display bg-linear-to-b from-white/15 to-transparent bg-clip-text text-center text-[clamp(3.5rem,17vw,15rem)] leading-[0.85] whitespace-nowrap text-transparent">{site.brand}</p>
       </footer>
+      </div>
     </TooltipProvider>
   );
 }
@@ -247,7 +249,7 @@ function Pricing({ invite }: { invite: string }) {
               <span aria-hidden className={cn("absolute -start-12 -bottom-20 -z-10 size-48 rounded-full opacity-40 blur-3xl transition-transform duration-1000 group-hover:translate-x-20", card.b)} />
               <h3 className="text-xl font-medium">{card.name}</h3><p className="mt-1 text-sm text-white/75">{card.text}</p>
               <p className="display mt-10 text-5xl">{t("Free", "مجاني")}</p>
-              <a href={invite} className="btn mt-6 w-full border-white/15 bg-white/15 backdrop-blur hover:bg-white/25">{t("Add to Discord", "أضفه إلى Discord")}</a>
+              <a href={invite} className="btn mt-6 w-full border-white/15 bg-white/15 hover:bg-white/25">{t("Add to Discord", "أضفه إلى Discord")}</a>
             </div>
             <ul className="grid gap-3 p-5 text-sm">{card.list.map((x) => <li key={x} className="flex gap-2.5"><Check aria-hidden className="mt-0.5 size-4 shrink-0 text-brand" />{x}</li>)}</ul>
           </Reveal>

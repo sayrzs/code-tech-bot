@@ -1,5 +1,5 @@
 //! State changes. Each checks the session, origin, token and current Discord permissions first.
-use crate::{Access, Fields, Need, Reject, Web, language};
+use crate::{Access, Fields, Need, Reject, Web, api::SWITCHES, language};
 use axum::{
     Json,
     body::Bytes,
@@ -8,7 +8,9 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use guild_shared::{
-    Error, invalid,
+    Error,
+    applications::FormInput,
+    invalid,
     moderation::{Kind, Sanction},
     protection::Windows,
     settings::{self, module},
@@ -54,10 +56,13 @@ pub async fn settings(
         );
     }
     let revision = fields.int("revision")? as i32;
-    web.app
+    let revision = web
+        .app
         .save_settings(&guild, &key, patch, revision, &user)
         .await?;
-    Ok(success(&headers))
+    // The form carries on from this revision without waiting for a reload.
+    let message = language(&headers).t("Saved.", "تم الحفظ.");
+    Ok(Json(serde_json::json!({"ok": message, "revision": revision})).into_response())
 }
 
 fn optional(value: &str) -> Option<&str> {
@@ -108,7 +113,7 @@ pub async fn action(
         "verification" => Need::Manage,
         "reward" | "badge" => Need::Manage,
         "giveaway" => Need::Manage,
-        "suggestion" => Need::Manage,
+        "suggestion" | "form" | "application" | "module" => Need::Manage,
         _ => return Err(Reject::status(StatusCode::NOT_FOUND)),
     };
     let (user, access) = authorize(&web, &headers, &f, &guild, need).await?;
@@ -363,6 +368,37 @@ pub async fn action(
         }
         "giveaway.end" | "giveaway.cancel" | "giveaway.reroll" => {
             app.manage_giveaway(g, u, f.int("id")?, name.trim_start_matches("giveaway."))
+                .await?;
+        }
+        "form.save" => {
+            let input = FormInput {
+                title: f.get("title").into(),
+                description: f.get("description").into(),
+                accent: color(f.get("accent"))?,
+                questions: f.get("questions").lines().map(str::to_owned).collect(),
+                channel: f.get("channel").into(),
+                review_channel: f.get("review_channel").into(),
+                reviewer_roles: f.all("reviewer_roles").to_vec(),
+                accept_role: optional(f.get("accept_role")).map(str::to_owned),
+                cooldown_days: f.int("cooldown_days")?.try_into().unwrap_or(-1),
+                enabled: f.get("enabled") == "on",
+            };
+            app.save_form(g, u, existing(&f)?, input).await?;
+        }
+        "form.delete" => {
+            confirmed(&f)?;
+            app.delete_form(g, u, f.int("id")?).await?;
+        }
+        "application.accept" | "application.deny" => {
+            app.decide_application(g, u, f.int("id")?, name.ends_with("accept"), f.get("note"))
+                .await?;
+        }
+        "module.switch" => {
+            let (module, key) = SWITCHES
+                .into_iter()
+                .find(|(module, _)| *module == f.get("module"))
+                .ok_or(Error::NotFound)?;
+            app.set_setting(g, module, key, Value::Bool(f.get("on") == "true"), u)
                 .await?;
         }
         "suggestion.decide" => {

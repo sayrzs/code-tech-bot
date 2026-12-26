@@ -7,8 +7,8 @@ use axum::{
     response::{IntoResponse, Redirect, Response},
 };
 use guild_shared::{
-    Error, Lang, now,
-    perms::{Guild, display_name},
+    Error, Lang, iso8601, now,
+    perms::display_name,
     queue::QueueFilter,
     settings::{Kind, module},
     str_of,
@@ -58,21 +58,39 @@ impl Page {
         self.lang.t(en, ar)
     }
 
+    /// Channels in the order Discord shows them, with their category, and assignable roles.
     async fn picks(&self) -> Result<Value, Reject> {
-        let mut channels = self.web.app.discord.channels(&self.guild).await?;
-        channels.sort_by(|a, b| str_of(a, "name").cmp(str_of(b, "name")));
-        let guild = Guild::load(&self.web.app, &self.guild).await?;
-        let roles: Vec<Value> = guild
-            .roles()
+        if let Some(picks) = crate::recent(&self.web.picks, &self.guild, 20) {
+            return Ok(picks);
+        }
+        let discord = &self.web.app.discord;
+        let (mut channels, guild) =
+            tokio::try_join!(discord.channels(&self.guild), discord.guild(&self.guild))?;
+        channels.sort_by_key(|c| c["position"].as_i64().unwrap_or(0));
+        let parent = |c: &Value| {
+            channels
+                .iter()
+                .find(|p| !c["parent_id"].is_null() && p["id"] == c["parent_id"])
+                .map(|p| str_of(p, "name").to_owned())
+        };
+        let listed: Vec<Value> = channels
             .iter()
+            .map(|c| json!({"id": c["id"], "name": c["name"], "type": c["type"], "parent": parent(c)}))
+            .collect();
+        let mut roles: Vec<&Value> = guild["roles"]
+            .as_array()
+            .into_iter()
+            .flatten()
             .filter(|r| r["id"] != self.guild.as_str() && !r["managed"].as_bool().unwrap_or(false))
+            .collect();
+        roles.sort_by_key(|r| std::cmp::Reverse(r["position"].as_i64().unwrap_or(0)));
+        let roles: Vec<Value> = roles
+            .iter()
             .map(|r| json!({"id": r["id"], "name": r["name"], "color": r["color"]}))
             .collect();
-        let channels: Vec<Value> = channels
-            .iter()
-            .map(|c| json!({"id": c["id"], "name": c["name"], "type": c["type"]}))
-            .collect();
-        Ok(json!({"channels": channels, "roles": roles}))
+        let picks = json!({"channels": listed, "roles": roles});
+        crate::remember(&self.web.picks, self.guild.clone(), picks.clone());
+        Ok(picks)
     }
 
     /// One settings module as a form description with its current values.
@@ -111,15 +129,28 @@ impl Page {
     /// Display names for ids, looked up once per page. Unknown ids stay as ids.
     async fn names(&self, ids: Vec<&str>) -> HashMap<String, String> {
         let mut names = HashMap::new();
+        let mut asking = tokio::task::JoinSet::new();
         for id in ids {
-            if names.len() >= 40 || names.contains_key(id) || id.is_empty() {
+            if names.contains_key(id) || id.is_empty() {
                 continue;
             }
-            let name = match self.web.app.discord.member(&self.guild, id).await {
-                Ok(Some(member)) => display_name(&member),
-                _ => id.to_owned(),
-            };
-            names.insert(id.to_owned(), name);
+            let key = (self.guild.clone(), id.to_owned());
+            // Until the answer arrives, or if there is none, an id stands for itself.
+            let known = crate::recent(&self.web.names, &key, 600);
+            if known.is_none() && asking.len() < 60 {
+                let discord = self.web.app.discord.clone();
+                asking.spawn(async move {
+                    let member = discord.member(&key.0, &key.1).await.ok().flatten();
+                    (key, member.as_ref().map(display_name))
+                });
+            }
+            names.insert(id.to_owned(), known.unwrap_or_else(|| id.to_owned()));
+        }
+        while let Some(answer) = asking.join_next().await {
+            if let Ok((key, Some(name))) = answer {
+                names.insert(key.1.clone(), name.clone());
+                crate::remember(&self.web.names, key, name);
+            }
         }
         names
     }
@@ -192,10 +223,27 @@ pub async fn servers(State(web): State<Web>, headers: HeaderMap) -> Data {
         let id = str_of(guild, "id");
         let permissions: u64 = str_of(guild, "permissions").parse().unwrap_or(0);
         let manages = guild["owner"].as_bool().unwrap_or(false) || permissions & (0x8 | 0x20) != 0;
-        let entry = json!({"id": id, "name": guild["name"], "icon": guild["icon"]});
+        let mut entry = json!({"id": id, "name": guild["name"], "icon": guild["icon"]});
         // Delegated staff are recognised by the live member check, limited to installed servers.
         match web.access(id, &session.user_id, true).await {
-            Ok(_) => listed.push(entry),
+            Ok(access) => {
+                let types = if access.manage {
+                    None
+                } else {
+                    Some(access.ticket_types)
+                };
+                let open: i64 = sqlx::query_scalar(
+                    "SELECT count(*) FROM tickets WHERE guild_id=$1 AND status='open' AND ($2::bigint[] IS NULL OR type_id = ANY($2))",
+                )
+                .bind(id)
+                .bind(types)
+                .fetch_one(&web.app.db)
+                .await
+                .map_err(Error::from)?;
+                entry["open"] = json!(open);
+                entry["manage"] = json!(access.manage);
+                listed.push(entry)
+            }
             Err(_) if manages => addable.push(entry),
             Err(_) => {}
         }
@@ -211,7 +259,7 @@ pub async fn shell(State(web): State<Web>, Path(guild): Path<String>, headers: H
     Ok(Json(json!({
         "id": p.guild, "name": p.access.guild_name, "brand": &*p.web.brand,
         "username": p.session.username, "csrf": p.session.csrf,
-        "manage": p.access.manage, "moderate": p.access.allows(Need::Moderate), "support": p.access.allows(Need::Support),
+        "manage": p.access.manage, "moderate": p.access.allows(Need::Moderate), "icon": p.access.icon, "support": p.access.allows(Need::Support),
     })))
 }
 
@@ -240,7 +288,9 @@ pub async fn section(
         "tickets" => Need::Support,
         "cases" | "reports" => Need::Moderate,
         "panels" | "protection" | "automod" | "logging" | "welcome" | "roles" | "verification"
-        | "levels" | "giveaways" | "suggestions" | "general" | "history" => Need::Manage,
+        | "levels" | "applications" | "giveaways" | "suggestions" | "general" | "history" => {
+            Need::Manage
+        }
         _ => return Err(Reject::status(StatusCode::NOT_FOUND)),
     };
     let p = Page::open(web, &headers, guild, need).await?;
@@ -266,6 +316,7 @@ pub async fn section(
             json!({"form": p.form("roles").await?, "panels": panels, "picks": p.picks().await?})
         }
         "levels" => levels(&p).await?,
+        "applications" => applications(&p).await?,
         "giveaways" => {
             let list: Vec<Value> = app.giveaways(g).await?.iter().map(|x| {
                 json!({"id": x.id, "prize": x.prize, "status": x.status, "entries": x.entries, "ends_at": x.ends_at, "drawn": x.drawn})
@@ -297,9 +348,46 @@ fn case_json(case: &guild_shared::moderation::Case) -> Value {
         "reason": case.reason, "status": case.status, "at": case.created_at})
 }
 
+/// The switch that turns each module on, for the overview.
+pub const SWITCHES: [(&str, &str); 7] = [
+    ("tickets", "enabled"),
+    ("welcome", "join_enabled"),
+    ("verification", "enabled"),
+    ("levels", "enabled"),
+    ("suggestions", "enabled"),
+    ("giveaways", "enabled"),
+    ("protection", "antiraid_enabled"),
+];
+
+async fn applications(p: &Page) -> Result<Value, Reject> {
+    let app = &p.web.app;
+    let forms = app.forms(&p.guild).await?;
+    let list = app.applications(&p.guild).await?;
+    let names = p
+        .names(list.iter().map(|a| a.user_id.as_str()).collect())
+        .await;
+    Ok(json!({
+        "names": names, "picks": p.picks().await?,
+        "forms": forms.iter().map(|f| json!({
+            "id": f.id, "revision": f.revision, "title": f.title, "description": f.description, "accent": f.accent,
+            "questions": f.questions, "channel": f.channel_id, "review_channel": f.review_channel_id,
+            "reviewer_roles": f.reviewer_roles, "accept_role": f.accept_role, "cooldown_days": f.cooldown_days, "enabled": f.enabled,
+        })).collect::<Vec<_>>(),
+        "list": list.iter().map(|a| json!({
+            "id": a.id, "form": a.form_id, "user": a.user_id, "answers": answers(&a.answers), "status": a.status,
+            "decision": a.decision, "at": a.at,
+        })).collect::<Vec<_>>(),
+    }))
+}
+
 async fn overview(p: &Page) -> Result<Value, Reject> {
     let app = &p.web.app;
-    let mut out = json!({"health": health(&p.web).await});
+    let (health, guild) = tokio::join!(health(&p.web), app.discord.guild(&p.guild));
+    let guild = guild?;
+    let mut out = json!({"health": health, "guild": {
+        "name": guild["name"], "icon": guild["icon"], "banner": guild["banner"], "members": guild["approximate_member_count"],
+        "online": guild["approximate_presence_count"], "roles": guild["roles"].as_array().map_or(0, Vec::len),
+    }});
     if p.access.allows(Need::Support) {
         let types = visible_types(p).await?;
         let (open, unclaimed, response): (i64, i64, Option<f64>) = sqlx::query_as(
@@ -339,6 +427,25 @@ async fn overview(p: &Page) -> Result<Value, Reject> {
         out["cases"] = cases.iter().map(case_json).collect();
     }
     if p.access.manage {
+        let mut modules = Vec::new();
+        for (module, switch) in SWITCHES {
+            modules.push(
+                json!({"module": module, "on": app.settings(&p.guild, module).await?.on(switch)}),
+            );
+        }
+        let (types, panels): (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM ticket_types WHERE guild_id=$1), (SELECT count(*) FROM panels WHERE guild_id=$1)",
+        )
+        .bind(&p.guild)
+        .fetch_one(&app.db)
+        .await
+        .map_err(Error::from)?;
+        let logs = app.settings(&p.guild, "logging").await?;
+        out["modules"] = json!(modules);
+        out["steps"] = json!({
+            "types": types > 0, "panels": panels > 0, "logs": logs.id("moderation_channel").is_some(),
+            "moderators": !app.settings(&p.guild, "moderation").await?.list("moderator_roles").is_empty(),
+        });
         out["problems"] = json!(app.diagnostics(&p.guild, p.lang).await?);
     }
     Ok(out)
@@ -393,6 +500,32 @@ async fn tickets(p: &Page, query: &Search) -> Result<Value, Reject> {
         "replies": replies.iter().map(|r| json!({"id": r.id, "name": r.name, "body": r.body})).collect::<Vec<_>>(),
         "blocks": blocks.iter().map(|b| json!({"user": b.user_id, "reason": b.reason, "at": b.at})).collect::<Vec<_>>(),
     }))
+}
+
+/// `<t:1700000000:R>` as a plain UTC time.
+fn plain_times(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("<t:") {
+        let (before, tag) = rest.split_at(start);
+        out.push_str(before);
+        let Some(end) = tag.find('>') else {
+            rest = tag;
+            break;
+        };
+        match tag[3..end].split(':').next().map(str::parse) {
+            Some(Ok(at)) => out.push_str(&iso8601(at)[..16].replace('T', " ")),
+            _ => out.push_str(&tag[..=end]),
+        }
+        rest = &tag[end + 1..];
+    }
+    out + rest
+}
+
+#[test]
+fn discord_times_become_text() {
+    assert_eq!(plain_times("a <t:0:R> b"), "a 1970-01-01 00:00 b");
+    assert_eq!(plain_times("<t:x> <t:5"), "<t:x> <t:5");
 }
 
 fn readable(text: &str, people: &HashMap<String, String>) -> String {
@@ -450,7 +583,7 @@ pub async fn ticket(
             Some(list.iter().take(50).rev().map(|m| json!({
                 "id": m["id"], "bot": m["author"]["bot"] == true, "at": m["timestamp"],
                 "author": m["author"]["global_name"].as_str().unwrap_or_else(|| str_of(&m["author"], "username")),
-                "text": readable(&message_text(m), &names),
+                "text": readable(&plain_times(&message_text(m)), &names),
                 "files": m["attachments"].as_array().map_or(0, Vec::len),
             })).collect())
         }
@@ -507,7 +640,10 @@ pub async fn transcript(
     for m in messages.as_array().into_iter().flatten() {
         let author = str_of(m, "author");
         let at = str_of(m, "at");
-        out.push_str(&format!("\n[{at}] {author}\n{}\n", str_of(m, "content")));
+        out.push_str(&format!(
+            "\n[{at}] {author}\n{}\n",
+            plain_times(str_of(m, "content"))
+        ));
         for file in m["files"].as_array().into_iter().flatten() {
             let link = file.as_str().unwrap_or_default();
             out.push_str(&format!("  {link}\n"));

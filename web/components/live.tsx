@@ -25,7 +25,7 @@ export function BotPill({ first }: { first: Health }) {
   const health = useHealth(first);
   return (
     <Link href="/status" className="rounded-full transition-transform duration-300 hover:scale-105">
-      <StatusTag className="h-8 px-3.5 text-[13px] backdrop-blur" state={health?.online ? "on" : "off"} states={{ on: { label: t("Bot online", "البوت متصل"), tone: "teal" }, off: { label: t("Bot offline", "البوت غير متصل"), tone: "red", kind: "failed" } }} />
+      <StatusTag className="h-8 px-3.5 text-[13px]" state={health?.online ? "on" : "off"} states={{ on: { label: t("Bot online", "البوت متصل"), tone: "teal" }, off: { label: t("Bot offline", "البوت غير متصل"), tone: "red", kind: "failed" } }} />
     </Link>
   );
 }

@@ -2,7 +2,7 @@
 use crate::{
     App, Error, Result, Text, denied, invalid, now,
     perms::{self, Guild, Member},
-    str_of, text_in,
+    questions, str_of, text_in,
 };
 use serde_json::{Value, json};
 use tidewire::components::{self as ui, ComponentExt};
@@ -209,14 +209,8 @@ impl App {
                 "اختر من 1 إلى 10 رتب دعم.",
             ));
         }
-        let questions = input
-            .questions
-            .iter()
-            .filter(|q| !q.trim().is_empty())
-            .map(|q| text_in(q, 1, 45))
-            .collect::<Result<Vec<_>>>()?;
-        if questions.len() > 5
-            || !(1..=5).contains(&input.max_open)
+        let questions = questions::tidy(&input.questions, 5)?;
+        if !(1..=5).contains(&input.max_open)
             || !(0..=86_400).contains(&input.cooldown_secs)
             || !(0..=720).contains(&input.inactivity_hours)
             || !(1..=365).contains(&input.retention_days)
@@ -307,7 +301,11 @@ impl App {
             kind.questions
                 .iter()
                 .zip(&answers)
-                .map(|(q, a)| Ok(json!([q, text_in(a, 1, 1000)?])))
+                .map(|(line, answer)| {
+                    let question = questions::Question::parse(line)?;
+                    let answer = question.check(answer)?;
+                    Ok(json!([question.label, answer]))
+                })
                 .collect::<Result<_>>()?
         };
         if !self.once(&format!("ticket-open:{key}")).await? {
@@ -486,31 +484,22 @@ impl App {
             .execute(&self.db)
             .await?;
         let lang = self.lang(&ticket.guild_id).await?;
-        let mut blocks = vec![ui::text(&format!(
-            "## {} {:04}\n{}: <@{}>",
-            kind.name,
-            ticket.number,
-            lang.t("Opened by", "فتحها"),
-            ticket.opener_id
-        ))];
-        let mut budget = 3000usize;
-        for pair in ticket.answers.as_array().into_iter().flatten() {
-            let answer: String = pair[1]
-                .as_str()
-                .unwrap_or_default()
-                .chars()
-                .take(budget.min(900))
-                .collect();
-            if answer.is_empty() {
-                break;
-            }
-            budget = budget.saturating_sub(answer.chars().count());
-            blocks.push(ui::separator(false));
-            blocks.push(ui::text(&format!(
-                "**{}**\n{answer}",
-                pair[0].as_str().unwrap_or_default()
-            )));
-        }
+        let picture = self.avatar(&ticket.guild_id, &ticket.opener_id).await;
+        let mut blocks = vec![crate::heading(
+            &format!(
+                "## {} {:04}\n<@{}> · <t:{}:R>\n-# {}",
+                kind.name,
+                ticket.number,
+                ticket.opener_id,
+                ticket.created_at,
+                lang.t(
+                    "A staff member will be with you soon. Add anything that helps.",
+                    "سيكون معك أحد أفراد الطاقم قريبا. أضف ما يساعد."
+                )
+            ),
+            picture.as_deref(),
+        )];
+        blocks.extend(questions::blocks(&ticket.answers));
         blocks.push(ui::row(vec![
             ui::button(
                 &format!("t:claim:{}", ticket.id),
@@ -809,6 +798,17 @@ impl App {
                     ui::text(&format!(
                         "## {}\n{reason}",
                         lang.t("Ticket closed", "أغلقت التذكرة")
+                    )),
+                    ui::separator(false),
+                    ui::text(&format!(
+                        "-# {} <t:{}:R> · {} {}",
+                        lang.t("Opened", "فتحت"),
+                        ticket.created_at,
+                        lang.t("Handled by", "تولاها"),
+                        ticket
+                            .claimed_by
+                            .as_ref()
+                            .map_or("-".to_owned(), |u| format!("<@{u}>"))
                     )),
                     ui::row(vec![
                         ui::button(
@@ -1141,9 +1141,11 @@ impl App {
                 "اختر نوع تذكرة مفعلا على الأقل.",
             ));
         }
+        let picture = Guild::load(self, guild).await?.icon();
         Ok(ui::message(vec![ui::container(
             vec![
-                ui::text(&format!("## {title}\n{body}")),
+                crate::heading(&format!("## {title}\n{body}"), picture.as_deref()),
+                ui::separator(false),
                 ui::row(vec![
                     ui::string_select(&format!("t:panel:{panel}"), options)
                         .placeholder(lang.t("Choose a topic", "اختر موضوعا")),
@@ -1225,28 +1227,15 @@ impl App {
         let card = self
             .panel_card(guild, id, &title, &body, accent as u32, type_ids)
             .await?;
-        let edited = match previous {
-            Some((Some(message), old)) if old == channel => {
-                match self
-                    .discord
-                    .edit_message(channel, &message, card.clone())
-                    .await
-                {
-                    Ok(()) => true,
-                    Err(Error::Discord(tidewire::Error::Api { status: 404, .. })) => false,
-                    Err(e) => return Err(e),
-                }
-            }
-            _ => false,
-        };
-        if !edited {
-            let sent = self.discord.send(channel, card, vec![]).await?;
-            sqlx::query("UPDATE panels SET message_id=$2 WHERE id=$1")
-                .bind(id)
-                .bind(str_of(&sent, "id"))
-                .execute(&self.db)
-                .await?;
-        }
+        let message = previous
+            .filter(|(_, old)| old == channel)
+            .and_then(|(message, _)| message);
+        let message = self.post(channel, message.as_deref(), card).await?;
+        sqlx::query("UPDATE panels SET message_id=$2 WHERE id=$1")
+            .bind(id)
+            .bind(message)
+            .execute(&self.db)
+            .await?;
         self.audit(guild, actor, "panel.published", &title).await?;
         Ok(id)
     }

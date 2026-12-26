@@ -1,7 +1,12 @@
 //! Levels, giveaways, suggestions and everyday utilities.
+use super::text_field;
 use super::{In, number};
 use crate::Reply;
-use guild_shared::{Error, Result, invalid, perms, str_of};
+use guild_shared::{
+    Error, Result, invalid,
+    perms::{self, avatar_url},
+    str_of,
+};
 use tidewire::{
     Value,
     components::{self as ui, ComponentExt},
@@ -12,17 +17,6 @@ const DISCORD_EPOCH: u64 = 1_420_070_400_000;
 
 fn created_at(id: &str) -> u64 {
     ((id.parse::<u64>().unwrap_or(0) >> 22) + DISCORD_EPOCH) / 1000
-}
-
-fn avatar_url(user: &Value) -> String {
-    let id = str_of(user, "id");
-    match user["avatar"].as_str() {
-        Some(hash) => format!("https://cdn.discordapp.com/avatars/{id}/{hash}.png?size=512"),
-        None => format!(
-            "https://cdn.discordapp.com/embed/avatars/{}.png",
-            (id.parse::<u64>().unwrap_or(0) >> 22) % 6
-        ),
-    }
 }
 
 /// The user object Discord resolved for an option, or the invoking member.
@@ -89,8 +83,59 @@ async fn levels(i: &In<'_>) -> Result<Reply> {
     i.done(i.t("Saved.", "تم الحفظ."))
 }
 
+const LENGTHS: [(&str, &str, i64); 6] = [
+    ("1 hour", "ساعة", 60),
+    ("6 hours", "6 ساعات", 360),
+    ("1 day", "يوم", 1440),
+    ("3 days", "3 أيام", 4320),
+    ("1 week", "أسبوع", 10_080),
+    ("2 weeks", "أسبوعان", 20_160),
+];
+
+/// `/giveaway create` with nothing filled in opens this instead.
+fn giveaway_form(i: &In<'_>) -> Result<Reply> {
+    let lengths = LENGTHS
+        .iter()
+        .map(|(en, ar, minutes)| {
+            ui::option(i.t(en, ar), &minutes.to_string()).selected(*minutes == 1440)
+        })
+        .collect();
+    i.modal(
+        "g:new:0",
+        i.t("New giveaway", "سحب جديد"),
+        vec![
+            text_field("prize", i.t("Prize", "الجائزة"), "", 200, false, true),
+            text_field(
+                "winners",
+                i.t("Winners (1-20)", "عدد الفائزين (1-20)"),
+                "1",
+                2,
+                false,
+                true,
+            ),
+            ui::label(i.t("How long", "المدة"), ui::radio("minutes", lengths)),
+            ui::label(
+                i.t("Channel (this one if empty)", "القناة (هذه إن تركت فارغة)"),
+                ui::select("channel", ui::Select::Channel)
+                    .channel_types(&[0, 5])
+                    .choices(0, 1)
+                    .required(false),
+            ),
+            ui::label(
+                i.t("Required role", "الرتبة المطلوبة"),
+                ui::select("role", ui::Select::Role)
+                    .choices(0, 1)
+                    .required(false),
+            ),
+        ],
+    )
+}
+
 async fn giveaway(i: &In<'_>) -> Result<Reply> {
     let action = i.ctx.subcommand().unwrap_or_default();
+    if action == "create" && i.text_option("prize").is_none() {
+        return giveaway_form(i);
+    }
     if action == "create" {
         let channel = i.text_option("channel").unwrap_or(i.channel());
         let winners = i32::try_from(i.required_int("winners")?).unwrap_or(0);
@@ -184,7 +229,11 @@ async fn badges(i: &In<'_>) -> Result<Reply> {
 
 async fn help(i: &In<'_>) -> Result<Reply> {
     const GROUPS: [(&str, &str, &[&str]); 6] = [
-        ("Tickets", "التذاكر", &["ticket-setup", "ticket"]),
+        (
+            "Tickets and forms",
+            "التذاكر والنماذج",
+            &["ticket-setup", "ticket", "apply"],
+        ),
         (
             "Moderation",
             "الإشراف",
@@ -334,7 +383,17 @@ pub(super) async fn command(i: &In<'_>, name: &str) -> Result<Reply> {
                 i.t("Created", "أنشئ"),
                 created_at(i.guild),
             );
-            Ok(Reply::Public(accent_card(vec![ui::text(&body)], None)?))
+            let top = match guild["icon"].as_str() {
+                Some(hash) => ui::section(
+                    vec![ui::text(&body)],
+                    ui::thumbnail(&format!(
+                        "https://cdn.discordapp.com/icons/{}/{hash}.png?size=256",
+                        i.guild
+                    )),
+                ),
+                None => ui::text(&body),
+            };
+            Ok(Reply::Public(accent_card(vec![top], None)?))
         }
         "userinfo" => {
             let user = subject_user(i);
@@ -446,25 +505,64 @@ pub(super) async fn component(
 ) -> Result<Reply> {
     let id = number(args.first().copied())?;
     match (area, action) {
+        ("g", "new") => {
+            let whole = |name: &str| {
+                i.field(name)
+                    .parse::<i64>()
+                    .map_err(|_| invalid("Use whole numbers.", "استخدم أرقاما صحيحة."))
+            };
+            let channel = i.values("channel").pop();
+            let channel = channel.as_deref().unwrap_or(i.channel());
+            let id = i
+                .app
+                .create_giveaway(
+                    i.guild,
+                    i.user,
+                    channel,
+                    i.field("prize"),
+                    i32::try_from(whole("winners")?).unwrap_or(0),
+                    whole("minutes")?.saturating_mul(60),
+                    i.values("role").pop().as_deref(),
+                )
+                .await?;
+            i.done(&format!(
+                "{} {id} · <#{channel}>",
+                i.t("Giveaway started, ID", "بدأ السحب رقم")
+            ))
+        }
         ("g", "enter") => {
             i.app
                 .enter_giveaway(i.guild, id, i.user, &i.roles())
                 .await?;
-            let current = i.app.giveaway(i.guild, id).await?;
-            if let Some(message) = &current.message_id
-                && let Err(error) = i
-                    .app
-                    .discord
-                    .edit_message(
-                        &current.channel_id,
-                        message,
-                        i.app.giveaway_card(&current).await?,
-                    )
-                    .await
-            {
-                tracing::warn!(%error, "entry count not refreshed");
+            i.app
+                .refresh_giveaway(&i.app.giveaway(i.guild, id).await?)
+                .await?;
+            i.card(vec![
+                ui::text(i.t(
+                    "You are entered. Good luck!",
+                    "تم تسجيل مشاركتك. حظا موفقا!",
+                )),
+                ui::row(vec![ui::button(
+                    &format!("g:leave:{id}"),
+                    i.t("Leave", "انسحاب"),
+                    ui::Style::Secondary,
+                )]),
+            ])
+        }
+        ("g", "leave") => {
+            i.app.leave_giveaway(i.guild, id, i.user).await?;
+            i.app
+                .refresh_giveaway(&i.app.giveaway(i.guild, id).await?)
+                .await?;
+            i.done(i.t("You left the giveaway.", "انسحبت من السحب."))
+        }
+        ("g", "list") => {
+            let people = i.app.giveaway_entrants(i.guild, id).await?;
+            if people.is_empty() {
+                return i.done(i.t("No entries yet.", "لا مشاركات بعد."));
             }
-            i.done(i.t("You are entered.", "تم تسجيل مشاركتك."))
+            let list: Vec<String> = people.iter().map(|u| format!("<@{u}>")).collect();
+            i.done(&list.join(" "))
         }
         ("s", "up" | "down") => Ok(Reply::Update(
             i.app

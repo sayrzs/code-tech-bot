@@ -1,4 +1,4 @@
-//! The 37 slash commands: names, typed options, default permissions and Arabic descriptions.
+//! The 38 slash commands: names, typed options, default permissions and Arabic descriptions.
 use guild_shared::perms;
 use tidewire::{
     Result, Value,
@@ -121,6 +121,7 @@ fn commands() -> Vec<Command> {
                 sub("unblock", "Let a member open tickets again", vec![member()]),
             ],
         ),
+        cmd("apply", "Fill in an application form", 0, vec![]),
         cmd("warn", "Warn a member", MOD, vec![member(), reason()]),
         cmd("warnings", "Show warning history", MOD, vec![member()]),
         cmd(
@@ -405,11 +406,11 @@ fn commands() -> Vec<Command> {
             vec![
                 sub(
                     "create",
-                    "Start a giveaway",
+                    "Start a giveaway, or leave empty for a form",
                     vec![
-                        req(Str, "prize", "Prize"),
-                        duration(),
-                        req(Integer, "winners", "Number of winners"),
+                        arg(Str, "prize", "Prize"),
+                        arg(Integer, "minutes", "Duration in minutes"),
+                        arg(Integer, "winners", "Number of winners"),
                         text_channel("channel"),
                         arg(Role, "role", "Required role"),
                     ],
@@ -486,6 +487,7 @@ const ARABIC: &[(&str, &str)] = &[
     ("Remove a member from this ticket", "إزالة عضو من التذكرة"),
     ("Rename this ticket channel", "تغيير اسم قناة التذكرة"),
     ("Close this ticket", "إغلاق التذكرة"),
+    ("Fill in an application form", "تعبئة نموذج تقديم"),
     ("Reopen this ticket", "إعادة فتح التذكرة"),
     ("Get the transcript", "الحصول على نسخة المحادثة"),
     ("Delete this ticket channel", "حذف قناة التذكرة"),
@@ -608,7 +610,10 @@ const ARABIC: &[(&str, &str)] = &[
     ("What is counted", "ما الذي يحتسب"),
     ("Amount needed", "المقدار المطلوب"),
     ("Run giveaways", "إدارة السحوبات"),
-    ("Start a giveaway", "بدء سحب"),
+    (
+        "Start a giveaway, or leave empty for a form",
+        "بدء سحب، أو اتركه فارغا لنموذج",
+    ),
     ("Prize", "الجائزة"),
     ("Number of winners", "عدد الفائزين"),
     ("Required role", "الرتبة المطلوبة"),
@@ -707,10 +712,10 @@ mod tests {
     #[test]
     fn thirty_seven_valid_localized_commands() {
         let all = manifest().unwrap();
-        assert_eq!(all.len(), 37);
+        assert_eq!(all.len(), 38);
         let names: std::collections::HashSet<_> =
             all.iter().map(|c| c["name"].as_str().unwrap()).collect();
-        assert_eq!(names.len(), 37);
+        assert_eq!(names.len(), 38);
         for command in &all {
             let mut nodes = vec![];
             descriptions(command, &mut nodes);

@@ -1,3 +1,4 @@
+pub mod applications;
 pub mod community;
 pub mod desk;
 pub mod discord;
@@ -7,6 +8,7 @@ pub mod levels;
 pub mod moderation;
 pub mod perms;
 pub mod protection;
+pub mod questions;
 pub mod render;
 pub mod settings;
 pub mod tickets;
@@ -90,6 +92,8 @@ pub struct App {
     pub cache: Option<Cache>,
     pub settings: settings::Store,
     pub dashboard_url: Arc<str>,
+    /// The bot account never changes while a process runs.
+    me: Arc<tokio::sync::OnceCell<Value>>,
 }
 
 impl App {
@@ -105,7 +109,12 @@ impl App {
             cache,
             settings: Default::default(),
             dashboard_url: dashboard_url.trim_end_matches('/').into(),
+            me: Default::default(),
         }
+    }
+
+    pub async fn me(&self) -> Result<&Value> {
+        self.me.get_or_try_init(|| self.discord.me()).await
     }
 
     pub async fn audit(&self, guild: &str, actor: &str, action: &str, target: &str) -> Result<()> {
@@ -217,6 +226,16 @@ pub fn text_in(value: &str, min: usize, max: usize) -> Result<String> {
             "The text is too short or too long.",
             "النص قصير جدا أو طويل جدا.",
         ))
+    }
+}
+
+/// The top of a card: text beside a picture, or plain text when there is no picture.
+pub(crate) fn heading(text: &str, picture: Option<&str>) -> Value {
+    use tidewire::components as ui;
+    let text = ui::text(text);
+    match picture {
+        Some(url) => ui::section(vec![text], ui::thumbnail(url)),
+        None => text,
     }
 }
 

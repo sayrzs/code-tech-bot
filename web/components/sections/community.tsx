@@ -4,7 +4,8 @@ import { Plus, Send, Upload, X } from "lucide-react";
 import { useState } from "react";
 import { ActionForm } from "@/components/action";
 import { Card, Empty, Fold, Person, Status, Time } from "@/components/bits";
-import { Area, channelOptions, MultiPick, NumberField, roleOptions, Select, Text, Toggle } from "@/components/fields";
+import { Area, MultiPick, NumberField, roleOptions, Select, Text, Toggle } from "@/components/fields";
+import { ChannelPick, RolePick } from "@/components/pickers";
 import { DiscordCard, SettingsForm } from "@/components/settings-form";
 import { Title } from "@/components/shell";
 import { HaloToggleGroup } from "@/components/ui/halo-toggle-group";
@@ -71,7 +72,7 @@ function RolePanelForm({ guild, data, panel }: { guild: string; data: RolesData;
         <Area name="body" label={t("Message", "الرسالة")} value={start.body} max={1500} rows={3} onChange={setBody} />
         <MultiPick name="roles" label={t("Roles members can pick", "الرتب المتاحة")} options={roleOptions(data.picks.roles)} value={panel?.roles ?? []} />
         <Toggle name="multiple" label={t("Allow more than one", "السماح بأكثر من رتبة")} on={panel?.multiple ?? true} />
-        <Select name="channel" label={t("Channel", "القناة")} options={channelOptions(data.picks.channels, [0, 5])} value={panel?.channel} />
+        <ChannelPick name="channel" label={t("Channel", "القناة")} channels={data.picks.channels} value={panel?.channel} />
         <button className="btn btn-main justify-self-start"><Send aria-hidden className="flip size-4" />{t("Publish to Discord", "انشر في Discord")}</button>
       </ActionForm>
       <DiscordCard title={title} body={body} accent="#56d6b4" />
@@ -118,7 +119,7 @@ export function Levels({ guild, data }: { guild: string; data: LevelsData }) {
             {data.rewards.map((r) => <li key={r.role} className="flex items-center gap-3 py-2 text-sm"><span className="w-20 text-muted-foreground tabular-nums">{t("Level", "المستوى")} {r.level}</span><span className="flex-1">{"\u200e@"}{role(r.role)}</span><ActionForm path={`${act}/reward.remove`} hidden={{ role: r.role }}>{remove}</ActionForm></li>)}
           </ul>
           <ActionForm path={`${act}/reward.set`} clears className="mt-3 grid grid-cols-[1fr_6rem_auto] items-end gap-3">
-            <Select name="role" label={t("Role", "الرتبة")} options={roleOptions(data.picks.roles)} />
+            <RolePick name="role" label={t("Role", "الرتبة")} roles={data.picks.roles} />
             <NumberField name="level" label={t("Level", "المستوى")} min={1} max={500} />
             <button className="btn">{t("Add", "أضف")}</button>
           </ActionForm>
@@ -159,10 +160,10 @@ export function Giveaways({ guild, data, query }: { guild: string; data: Giveawa
           <Fold open={query.new === "1" || data.list.length === 0} summary={fresh(t("New giveaway", "سحب جديد"))}>
             <ActionForm path={act("create")} clears className="grid gap-x-6 gap-y-4 md:grid-cols-2">
               <Text name="prize" label={t("Prize", "الجائزة")} max={200} required />
-              <Select name="channel" label={t("Channel", "القناة")} options={channelOptions(data.picks.channels, [0, 5])} />
+              <ChannelPick name="channel" label={t("Channel", "القناة")} channels={data.picks.channels} />
               <NumberField name="winners" label={t("Winners", "عدد الفائزين")} value={1} min={1} max={20} />
               <NumberField name="minutes" label={t("Length, minutes", "المدة بالدقائق")} value={1440} min={1} />
-              <Select name="role" label={t("Required role", "الرتبة المطلوبة")} options={roleOptions(data.picks.roles)} none={t("None", "بدون")} />
+              <RolePick name="role" label={t("Required role", "الرتبة المطلوبة")} roles={data.picks.roles} none={t("None", "بدون")} />
               <button className="btn btn-main self-end justify-self-start">{t("Start giveaway", "ابدأ السحب")}</button>
             </ActionForm>
           </Fold>
@@ -176,8 +177,8 @@ export function Giveaways({ guild, data, query }: { guild: string; data: Giveawa
                   <span className="text-muted-foreground tabular-nums">{g.entries} {t("entries", "مشاركة")}</span><Time at={g.ends_at} relative />
                   {g.drawn.length > 0 && <span dir="auto" className="text-muted-foreground">{t("Winners", "الفائزون")}: {g.drawn.join(", ")}</span>}
                   <span className="ms-auto flex gap-2">
-                    {g.status === "running" && <><ActionForm path={act("end")} hidden={{ id: g.id }}><button className="btn btn-sm">{t("End now", "إنهاء الآن")}</button></ActionForm><ActionForm path={act("cancel")} hidden={{ id: g.id }}><button className="btn btn-bad btn-sm">{t("Cancel", "إلغاء")}</button></ActionForm></>}
-                    {g.status === "ended" && <ActionForm path={act("reroll")} hidden={{ id: g.id }}><button className="btn btn-sm">{t("Reroll", "إعادة السحب")}</button></ActionForm>}
+                    {g.status === "open" && <><ActionForm path={act("end")} hidden={{ id: g.id }}><button className="btn btn-sm">{t("End now", "إنهاء الآن")}</button></ActionForm><ActionForm path={act("cancel")} hidden={{ id: g.id }}><button className="btn btn-bad btn-sm">{t("Cancel", "إلغاء")}</button></ActionForm></>}
+                    {g.status === "drawn" && <ActionForm path={act("reroll")} hidden={{ id: g.id }}><button className="btn btn-sm">{t("Reroll", "إعادة السحب")}</button></ActionForm>}
                   </span>
                 </li>
               ))}

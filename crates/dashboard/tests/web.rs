@@ -188,6 +188,7 @@ const PAGES: &[&str] = &[
     "/roles",
     "/verification",
     "/levels",
+    "/applications",
     "/giveaways",
     "/suggestions",
     "/general",

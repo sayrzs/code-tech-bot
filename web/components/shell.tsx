@@ -5,16 +5,16 @@
 import { Dialog } from "@base-ui/react/dialog";
 import { Menu } from "@base-ui/react/menu";
 import {
-  Bell, ChevronsUpDown, DoorOpen, Filter, Gavel, Gift, History, Inbox, Languages, LayoutDashboard, Lightbulb, LogOut, PanelLeft,
+  Bell, ChevronsUpDown, ClipboardList, DoorOpen, Filter, Gavel, Gift, History, Inbox, Languages, LayoutDashboard, Lightbulb, LogOut, PanelLeft,
   PanelsTopLeft, ScrollText, Search, Settings2, Shield, Tags, Trophy, UserCheck, type LucideIcon,
 } from "lucide-react";
 import { motion } from "motion/react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useEffect, useState, type ReactNode } from "react";
-import { Avatar } from "@/components/bits";
+import { useEffect, useState, type ComponentProps, type ReactNode } from "react";
+import { Avatar, GuildIcon } from "@/components/bits";
+import { ThemePicker } from "@/components/theme";
 import { Mark } from "@/components/mark";
-import { SpeedDial } from "@/components/ui/speed-dial";
 import { Tooltip, TooltipProvider } from "@/components/ui/tooltip";
 import { useLang, useT, type T } from "@/lib/i18n";
 import type { Shell as ShellData } from "@/lib/types";
@@ -29,6 +29,7 @@ function navigation(t: T, shell: ShellData): { title: string; items: Item[] }[] 
       { path: "", label: t("Overview", "نظرة عامة"), icon: LayoutDashboard, show: true },
       { path: "tickets", label: t("Tickets", "التذاكر"), icon: Inbox, show: support },
       { path: "panels", label: t("Ticket panels", "لوحات التذاكر"), icon: PanelsTopLeft, show: manage },
+      { path: "applications", label: t("Applications", "طلبات التقديم"), icon: ClipboardList, show: manage },
     ] },
     { title: t("Safety", "الأمان"), items: [
       { path: "cases", label: t("Cases", "القضايا"), icon: Gavel, show: moderate },
@@ -52,6 +53,13 @@ function navigation(t: T, shell: ShellData): { title: string; items: Item[] }[] 
   ].map((group) => ({ ...group, items: group.items.filter((item) => item.show) })).filter((group) => group.items.length > 0);
 }
 
+/** Loads a page as soon as the pointer or focus reaches its link, so the click feels instant. */
+export function NavLink(props: ComponentProps<typeof Link>) {
+  const [near, setNear] = useState(false);
+  const warm = () => setNear(true);
+  return <Link {...props} prefetch={near ? true : null} onPointerEnter={warm} onFocus={warm} />;
+}
+
 export function LangLink({ className }: { className?: string }) {
   const lang = useLang();
   // A plain link: the service sets the cookie and sends the reader back here.
@@ -70,16 +78,16 @@ export function Account({ username, csrf, compact }: { username: string; csrf: s
   };
   return (
     <Menu.Root>
-      <Menu.Trigger aria-label={username} className={cn("flex items-center gap-2.5 rounded-xl p-1.5 text-start text-sm transition-colors hover:bg-white/5 data-popup-open:bg-white/5", !compact && "w-full")}>
+      <Menu.Trigger aria-label={username} className={cn("flex items-center gap-2.5 rounded-xl p-1.5 text-start text-sm transition-colors hover:bg-foreground/5 data-popup-open:bg-foreground/5", !compact && "w-full")}>
         <Avatar name={username} />
         {!compact && <><span className="min-w-0 flex-1 truncate">{username}</span><ChevronsUpDown aria-hidden className="size-4 text-muted-foreground" /></>}
       </Menu.Trigger>
       <Menu.Portal>
         <Menu.Positioner side="top" align="start" sideOffset={8} className="z-50">
           <Menu.Popup className="min-w-48 origin-(--transform-origin) rounded-xl border bg-raised p-1 text-sm shadow-2xl shadow-black/60 transition-[transform,opacity] duration-150 data-ending-style:scale-95 data-ending-style:opacity-0 data-starting-style:scale-95 data-starting-style:opacity-0">
-            <Menu.Item render={<Link href="/guilds" />} className="flex h-9 cursor-pointer items-center rounded-lg px-3 outline-none data-highlighted:bg-white/8">{t("Your servers", "خوادمك")}</Menu.Item>
-            <Menu.Item render={<Link href="/appeals" />} className="flex h-9 cursor-pointer items-center rounded-lg px-3 outline-none data-highlighted:bg-white/8">{t("Your appeals", "استئنافاتك")}</Menu.Item>
-            <Menu.Item onClick={signOut} className="flex h-9 cursor-pointer items-center gap-2 rounded-lg px-3 outline-none data-highlighted:bg-white/8"><LogOut aria-hidden className="size-4" />{t("Sign out", "خروج")}</Menu.Item>
+            <Menu.Item render={<Link href="/guilds" />} className="flex h-9 cursor-pointer items-center rounded-lg px-3 outline-none data-highlighted:bg-foreground/8">{t("Your servers", "خوادمك")}</Menu.Item>
+            <Menu.Item render={<Link href="/appeals" />} className="flex h-9 cursor-pointer items-center rounded-lg px-3 outline-none data-highlighted:bg-foreground/8">{t("Your appeals", "استئنافاتك")}</Menu.Item>
+            <Menu.Item onClick={signOut} className="flex h-9 cursor-pointer items-center gap-2 rounded-lg px-3 outline-none data-highlighted:bg-foreground/8"><LogOut aria-hidden className="size-4" />{t("Sign out", "خروج")}</Menu.Item>
           </Menu.Popup>
         </Menu.Positioner>
       </Menu.Portal>
@@ -120,7 +128,7 @@ function Palette({ open, onOpenChange, groups, base }: { open: boolean; onOpenCh
           </div>
           <ul id="palette" role="listbox" className="max-h-80 overflow-y-auto p-2">
             {found.map((item, index) => (
-              <li key={item.path} id={`go-${item.path}`} role="option" aria-selected={index === at} onPointerMove={() => setAt(index)} onClick={() => go(item)} className={cn("flex h-10 cursor-pointer items-center gap-3 rounded-xl px-3 text-sm", index === at && "bg-white/8")}>
+              <li key={item.path} id={`go-${item.path}`} role="option" aria-selected={index === at} onPointerMove={() => setAt(index)} onClick={() => go(item)} className={cn("flex h-10 cursor-pointer items-center gap-3 rounded-xl px-3 text-sm", index === at && "bg-foreground/8")}>
                 <item.icon aria-hidden className="size-4 text-muted-foreground" />{item.label}
               </li>
             ))}
@@ -156,12 +164,12 @@ export function Shell({ shell, children }: { shell: ShellData; children: ReactNo
   const current = groups.flatMap((g) => g.items).find((item) => item.path === section);
   const sidebar = (full: boolean, id: string) => (
     <>
-      <Link href="/guilds" aria-label={t("Switch server", "تبديل الخادم")} className="flex h-12 items-center gap-2.5 rounded-xl px-1.5 transition-colors hover:bg-white/5">
-        <Avatar name={shell.name} className="size-8 rounded-[10px] text-sm" />
+      <Link href="/guilds" aria-label={t("Switch server", "تبديل الخادم")} className="flex h-12 items-center gap-2.5 rounded-xl px-1.5 transition-colors hover:bg-foreground/5">
+        <GuildIcon id={shell.id} name={shell.name} icon={shell.icon} className="size-8 rounded-[10px] text-sm" />
         {full && <><span className="min-w-0 flex-1"><b dir="auto" className="block truncate text-sm font-medium">{shell.name}</b><small className="block text-xs text-muted-foreground">{shell.brand}</small></span><ChevronsUpDown aria-hidden className="size-4 text-muted-foreground" /></>}
       </Link>
       <Tooltip content={t("Search pages", "ابحث في الصفحات")} side="inline-end" disabled={full}>
-        <button type="button" onClick={() => { setDrawer(false); setPalette(true); }} aria-label={t("Search pages", "ابحث في الصفحات")} className="mt-3 flex h-9 w-full items-center gap-2.5 rounded-xl bg-white/[0.05] px-3 text-sm text-muted-foreground transition-colors hover:text-foreground">
+        <button type="button" onClick={() => { setDrawer(false); setPalette(true); }} aria-label={t("Search pages", "ابحث في الصفحات")} className="mt-3 flex h-9 w-full items-center gap-2.5 rounded-xl bg-foreground/[0.05] px-3 text-sm text-muted-foreground transition-colors hover:text-foreground">
           <Search aria-hidden className="size-4 shrink-0" />{full && <><span className="flex-1 text-start">{t("Search", "بحث")}</span><kbd dir="ltr" className="font-sans text-xs">Ctrl K</kbd></>}
         </button>
       </Tooltip>
@@ -173,11 +181,11 @@ export function Shell({ shell, children }: { shell: ShellData; children: ReactNo
               const active = item.path === section;
               return (
                 <Tooltip key={item.path} content={item.label} side="inline-end" disabled={full}>
-                  <Link href={item.path ? `${base}/${item.path}` : base} aria-label={item.label} aria-current={active ? "page" : undefined} className={cn("relative flex h-9 items-center gap-2.5 rounded-xl px-3 text-sm transition-colors", active ? "text-foreground" : "text-muted-foreground hover:text-foreground")}>
-                    {active && <motion.span layoutId={`here-${id}`} aria-hidden className="absolute inset-0 rounded-xl bg-white/[0.08]" transition={{ type: "spring", stiffness: 420, damping: 34 }} />}
+                  <NavLink href={item.path ? `${base}/${item.path}` : base} aria-label={item.label} aria-current={active ? "page" : undefined} className={cn("relative flex h-9 items-center gap-2.5 rounded-xl px-3 text-sm transition-colors", active ? "text-foreground" : "text-muted-foreground hover:text-foreground")}>
+                    {active && <motion.span layoutId={`here-${id}`} aria-hidden className="absolute inset-0 rounded-xl bg-foreground/[0.08]" transition={{ type: "spring", stiffness: 420, damping: 34 }} />}
                     <item.icon aria-hidden className={cn("relative size-4 shrink-0", active && "text-brand")} />
                     {full && <span className="relative truncate">{item.label}</span>}
-                  </Link>
+                  </NavLink>
                 </Tooltip>
               );
             })}
@@ -205,8 +213,8 @@ export function Shell({ shell, children }: { shell: ShellData; children: ReactNo
           </Dialog.Portal>
         </Dialog.Root>
         <div className="min-w-0 flex-1 lg:py-2 lg:pe-2">
-          <div className="min-h-full bg-[#0d1016] lg:rounded-3xl lg:border">
-            <header className="sticky top-0 z-30 flex h-14 items-center gap-1 border-b bg-[#0d1016]/85 px-3 backdrop-blur lg:rounded-t-3xl lg:px-4">
+          <div className="min-h-full bg-main lg:rounded-3xl lg:border">
+            <header className="sticky top-0 z-30 flex h-14 items-center gap-1 border-b bg-main px-3 lg:rounded-t-3xl lg:px-4">
               <button type="button" className="btn btn-ghost btn-sm px-2 lg:hidden" aria-label={t("Menu", "القائمة")} onClick={() => setDrawer(true)}><PanelLeft className="flip size-4" /></button>
               <button type="button" className="btn btn-ghost btn-sm hidden px-2 lg:inline-flex" aria-label={t("Collapse sidebar", "طي القائمة")} aria-pressed={!wide} onClick={() => setWide(!wide)}><PanelLeft className="flip size-4" /></button>
               <ol aria-label={t("You are here", "موقعك")} className="flex min-w-0 flex-1 items-center gap-2 px-1 text-sm">
@@ -214,26 +222,15 @@ export function Shell({ shell, children }: { shell: ShellData; children: ReactNo
                 <li aria-hidden className="hidden text-muted-foreground sm:block">/</li>
                 <li className="truncate font-medium">{current?.label}</li>
               </ol>
+              <ThemePicker />
               <LangLink className="max-sm:[&_span]:sr-only" />
               <Link href="/" aria-label={shell.brand} className="p-1.5"><Mark className="size-5" /></Link>
             </header>
-            <main id="main" tabIndex={-1} className="mx-auto w-full max-w-6xl p-4 pb-28 outline-none md:p-8 md:pb-28">{children}</main>
+            <main id="main" tabIndex={-1} className="mx-auto w-full max-w-6xl p-4 pb-12 outline-none md:p-8">{children}</main>
           </div>
         </div>
       </div>
       <Palette open={palette} onOpenChange={setPalette} groups={groups} base={base} />
-      {shell.moderate && (
-        <SpeedDial
-          label={t("Quick actions", "إجراءات سريعة")} className="fixed end-8 bottom-8 z-20 max-lg:hidden"
-          items={[
-            { label: t("Act on a member", "إجراء ضد عضو"), icon: <Gavel className="size-4.5" />, href: `${base}/cases?new=1` },
-            ...(shell.manage ? [
-              { label: t("Start a giveaway", "ابدأ سحبا"), icon: <Gift className="size-4.5" />, href: `${base}/giveaways?new=1` },
-              { label: t("Edit ticket panels", "عدل لوحات التذاكر"), icon: <PanelsTopLeft className="size-4.5" />, href: `${base}/panels` },
-            ] : []),
-          ]}
-        />
-      )}
     </TooltipProvider>
   );
 }

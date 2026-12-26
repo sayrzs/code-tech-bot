@@ -4,9 +4,11 @@ import { Plus, Send } from "lucide-react";
 import { useState } from "react";
 import { ActionForm } from "@/components/action";
 import { Card, Empty, Fold } from "@/components/bits";
-import { Area, channelOptions, Color, MultiPick, NumberField, roleOptions, Select, Text, Toggle } from "@/components/fields";
+import { Area, Color, MultiPick, NumberField, roleOptions, Text, Toggle } from "@/components/fields";
+import { ChannelPick } from "@/components/pickers";
 import { DiscordCard, SettingsForm } from "@/components/settings-form";
 import { Title } from "@/components/shell";
+import { Questions } from "@/components/questions";
 import { useT } from "@/lib/i18n";
 import type { Panel, Panels as Data, TicketType } from "@/lib/types";
 import { hex } from "@/lib/utils";
@@ -48,10 +50,10 @@ function TypeForm({ guild, data, type }: { guild: string; data: Data; type?: Tic
     <ActionForm path={`/api/guilds/${guild}/actions/type.save`} hidden={type && { id: type.id }} revision={type?.revision} clears={!type} guards className="grid gap-x-6 gap-y-4 md:grid-cols-2">
       <Text name="name" label={t("Name", "الاسم")} value={type?.name} max={45} required />
       <Text name="description" label={t("Description", "الوصف")} value={type?.description} max={100} />
-      <Select name="category" label={t("Channel category", "فئة القنوات")} options={channelOptions(data.picks.channels, [4])} value={type?.category} />
-      <Select name="log_channel" label={t("Log channel", "قناة السجل")} options={channelOptions(data.picks.channels, [0, 5])} value={type?.log_channel ?? ""} none={t("None", "بدون")} />
+      <ChannelPick name="category" label={t("Channel category", "فئة القنوات")} channels={data.picks.channels} types={[4]} value={type?.category} />
+      <ChannelPick name="log_channel" label={t("Log channel", "قناة السجل")} channels={data.picks.channels} value={type?.log_channel ?? ""} none={t("None", "بدون")} />
       <div className="md:col-span-full"><MultiPick name="staff_roles" label={t("Support roles", "رتب الدعم")} options={roleOptions(data.picks.roles)} value={type?.staff_roles ?? []} /></div>
-      <div className="md:col-span-full"><Area name="questions" label={t("Intake questions, one per line, up to 5", "أسئلة الاستقبال، سؤال في كل سطر، حتى 5")} value={type?.questions.join("\n")} /></div>
+      <div className="md:col-span-full"><Questions value={type?.questions ?? []} most={5} /></div>
       <NumberField name="max_open" label={t("Open tickets per member", "التذاكر المفتوحة لكل عضو")} value={type?.max_open ?? 1} min={1} max={5} />
       <NumberField name="cooldown" label={t("Cooldown, minutes", "المهلة بالدقائق")} value={type?.cooldown ?? 1} min={0} max={1440} />
       <NumberField name="inactivity" label={t("Close after idle hours, 0 is never", "الإغلاق بعد ساعات خمول، 0 بلا إغلاق")} value={type?.inactivity ?? 0} min={0} max={720} />
@@ -78,7 +80,7 @@ function PanelForm({ guild, data, panel }: { guild: string; data: Data; panel?: 
         <Text name="title" label={t("Title", "العنوان")} value={start.title} max={100} required onChange={set("title")} />
         <Area name="body" label={t("Message", "الرسالة")} value={start.body} max={1500} required onChange={set("body")} />
         <MultiPick name="types" label={t("Ticket types", "أنواع التذاكر")} options={data.types.map((x) => ({ value: String(x.id), label: x.name }))} value={(panel?.types ?? data.types.map((x) => x.id)).map(String)} />
-        <Select name="channel" label={t("Channel", "القناة")} options={channelOptions(data.picks.channels, [0, 5])} value={panel?.channel} />
+        <ChannelPick name="channel" label={t("Channel", "القناة")} channels={data.picks.channels} value={panel?.channel} />
         <Color name="accent" label={t("Accent", "اللون")} value={panel?.accent ?? ACCENT} onChange={set("accent")} />
         <button className="btn btn-main justify-self-start"><Send aria-hidden className="flip size-4" />{t("Publish to Discord", "انشر في Discord")}</button>
       </ActionForm>

@@ -97,8 +97,8 @@ function Group({ guild, data, title, list }: { guild: string; data: Data; title:
   const type = (id: number) => data.types.find((x) => x.id === id)?.name;
   return (
     <section>
-      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="flex h-9 w-full items-center gap-2 rounded-xl bg-white/[0.04] px-3 text-[13px] font-medium">
-        {title}<span className="rounded-md bg-white/8 px-1.5 text-xs text-muted-foreground tabular-nums">{list.length}</span>
+      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="flex h-9 w-full items-center gap-2 rounded-xl bg-foreground/[0.04] px-3 text-[13px] font-medium">
+        {title}<span className="rounded-md bg-foreground/8 px-1.5 text-xs text-muted-foreground tabular-nums">{list.length}</span>
         <ChevronDown aria-hidden className={cn("ms-auto size-4 text-muted-foreground transition-transform duration-300", !open && "-rotate-90 rtl:rotate-90")} />
       </button>
       <AnimatePresence initial={false}>
@@ -106,7 +106,7 @@ function Group({ guild, data, title, list }: { guild: string; data: Data; title:
           <motion.ul initial={{ height: 0, opacity: 0 }} animate={{ height: "auto", opacity: 1 }} exit={{ height: 0, opacity: 0 }} transition={{ type: "spring", stiffness: 380, damping: 40 }} className="overflow-hidden">
             {list.map((x) => (
               <li key={x.id}>
-                <Link href={`/guilds/${guild}/tickets/${x.id}`} className="grid grid-cols-[3rem_minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 rounded-xl px-3 py-2.5 text-sm transition-colors hover:bg-white/[0.05] @3xl:grid-cols-[3rem_minmax(0,1.2fr)_minmax(0,1fr)_7rem_7rem_minmax(0,1fr)_6rem]">
+                <Link href={`/guilds/${guild}/tickets/${x.id}`} className="grid grid-cols-[3rem_minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 rounded-xl px-3 py-2.5 text-sm transition-colors hover:bg-foreground/[0.05] @3xl:grid-cols-[3rem_minmax(0,1.2fr)_minmax(0,1fr)_7rem_7rem_minmax(0,1fr)_6rem]">
                   <span className="text-muted-foreground tabular-nums">#{x.number}</span>
                   <Person id={x.opener} names={data.names} />
                   <span dir="auto" className="hidden truncate @3xl:block">{type(x.type)}</span>

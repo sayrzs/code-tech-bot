@@ -1,4 +1,5 @@
 //! Routing by command name and persistent custom ID. No state lives in this process.
+mod applications;
 mod community;
 mod config;
 mod moderation;
@@ -158,6 +159,7 @@ pub async fn handle(app: &App, ctx: &Context) -> Result<Reply> {
             );
             match area {
                 "t" => tickets::component(&i, action, args).await,
+                "a" => applications::component(&i, action, args).await,
                 "m" => moderation::component(&i, action, args).await,
                 "c" => config::component(&i, action, args).await,
                 "r" | "v" => config::roles_component(&i, action, args).await,
@@ -173,6 +175,7 @@ async fn command(i: &In<'_>, name: &str) -> Result<Reply> {
     match name {
         "ticket-setup" => tickets::setup(i).await,
         "ticket" => tickets::command(i).await,
+        "apply" => applications::command(i).await,
         "warn" | "warnings" | "unwarn" | "timeout" | "untimeout" | "kick" | "ban" | "unban"
         | "purge" | "lock" | "unlock" | "slowmode" | "case" | "report" | "appeal" => {
             moderation::command(i, name).await

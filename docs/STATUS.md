@@ -8,10 +8,11 @@ What has been checked for each module, and what has not. Nothing here has run ag
 | Tickets | `ticket_lifecycle`, `lost_responses_and_missing_permissions`, transcript and escaping checks in `web.rs` | Real channel permissions, file delivery |
 | Ticket desk (priority, notes, replies, saved replies, block list, timeline) | `support_desk_is_private_to_the_team`, `site_health_and_ticket_desk` | Replies and priority menu against real Discord |
 | Landing and status pages | `site_health_and_ticket_desk`, browser checks | Presence shown by real Discord |
+| Applications and question types | `applications_from_form_to_role`, `lines_become_checked_questions`, `every_kind_fits_a_modal`, browser checks | File uploads and long forms in real Discord |
 | Moderation | `moderation_rules`, `purge_and_lockdown`, case and appeal flow in `web.rs` | |
 | Protection | `replayed_events_have_one_effect`, rate window tests, simulation in the browser | Live raid or nuke, AutoMod rule creation |
 | Roles and verification | `roles_and_verification_reject_privileged`, hierarchy tests | Publishing from the dashboard |
-| Giveaways | Drawing once in `replayed_events_have_one_effect` | Entry buttons, reroll, dashboard forms |
+| Giveaways | Drawing once in `replayed_events_have_one_effect`, `giveaway_form_entries_and_leaving`, ending from the dashboard in the browser | Reroll, delivery in real Discord |
 | Welcome, suggestions, badges, rewards | Command handling only | Delivery, voting, reward grants, dashboard forms |
 | Levels and rank cards | Level maths, both languages render, Redis cooldown | Avatar download |
 | Settings and sync | `settings_revisions_and_isolation`, `a_save_reaches_a_separate_bot_process` | |

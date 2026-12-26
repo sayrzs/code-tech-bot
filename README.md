@@ -105,7 +105,7 @@ PORT=3000 HOSTNAME=127.0.0.1 node web/.next/standalone/server.js
 | `serve` | Bot and API in one process |
 | `bot`, `web` | Each on its own |
 | `migrate` | Applies database migrations (`bot`, `web` and `serve` also apply them at start) |
-| `register-guild` | Registers the 37 commands to `GUILD_ID`, reads them back and fails on any difference. Other commands are left alone |
+| `register-guild` | Registers the 38 commands to `GUILD_ID`, reads them back and fails on any difference. Other commands are left alone |
 | `check` | Read-only comparison of the registered commands |
 | `register-global` | Same as `register-guild`, for all servers |
 
@@ -162,6 +162,12 @@ Some interface components come from other libraries; each file names its source.
 - Staff notes, visible to the ticket's team only and never posted to Discord.
 - A timeline of opening, claiming, priority changes, replies, closing and deletion.
 - A block list that stops a member opening tickets (`/ticket block`, `/ticket unblock`).
+
+## Questions and applications
+
+Ticket types ask up to 5 questions and application forms up to 15, five to a page. A question is a long or short answer, one choice, several choices, or a file upload. In `/ticket-setup` they are typed one per line: `Platform | one: PC, Mobile`, `Proof | optional file`.
+
+Members apply from the button a form posts, or with `/apply`. Answers go to the review channel, where reviewer roles accept or deny. Accepting can give a role, which must be below the highest role of the manager who set it.
 
 ## Behaviour worth knowing
 
