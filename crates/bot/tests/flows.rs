@@ -1044,3 +1044,27 @@ async fn support_desk_is_private_to_the_team(db: PgPool) {
         ["opened", "priority set to urgent", "replied", "closed by"]
     );
 }
+
+#[sqlx::test(migrations = "../shared/migrations")]
+async fn owner_is_told_once_per_real_start(db: PgPool) {
+    let w = World::new(db);
+    let start = async || {
+        guild_bot::run::greet_owner(&w.app, 0, OWNER, vec!["Sign-in is off."])
+            .await
+            .unwrap();
+    };
+    start().await;
+    let (to, card) = w.fake.state().dms.pop().unwrap();
+    assert_eq!(to, OWNER);
+    let text = card.to_string();
+    assert!(text.contains("Sign-in is off.") && text.contains("Server Members intent"));
+
+    // Running a moment ago, so this is a restart.
+    sqlx::query("INSERT INTO bot_status VALUES (1,1,0,$1)")
+        .bind(guild_shared::now() - 30)
+        .execute(&w.app.db)
+        .await
+        .unwrap();
+    start().await;
+    assert!(w.fake.state().dms.is_empty());
+}

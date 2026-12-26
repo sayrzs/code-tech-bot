@@ -153,6 +153,15 @@ pub async fn connect(url: &str) -> Result<PgPool> {
         .await?)
 }
 
+/// Create the database if the server is there but the database is not.
+pub async fn ensure_database(url: &str) -> Result<()> {
+    use sqlx::migrate::MigrateDatabase;
+    if !sqlx::Postgres::database_exists(url).await? {
+        sqlx::Postgres::create_database(url).await?;
+    }
+    Ok(())
+}
+
 pub async fn migrate(db: &PgPool) -> Result<()> {
     sqlx::migrate!("./migrations")
         .run(db)
