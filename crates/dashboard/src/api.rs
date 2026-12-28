@@ -180,6 +180,8 @@ pub async fn site(State(web): State<Web>, headers: HeaderMap) -> Data {
     let commands: Vec<Value> = guild_bot::manifest::manifest()
         .map_err(Error::from)?
         .iter()
+        // Message actions have no description and are not typed.
+        .filter(|c| c["type"] == 1)
         .map(|c| {
             let text = match lang {
                 Lang::Ar => &c["description_localizations"]["ar"],
