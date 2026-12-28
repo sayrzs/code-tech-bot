@@ -110,6 +110,15 @@ fn update(root: &Path, runtime: &Path, version: &str, checksum: &str) -> Result<
         .arg(&file)
         .arg("-C")
         .arg(&folder))?;
+    // The database is not running yet, so this copy is complete. It is the way back from a bad update.
+    let data = root.join("data/database");
+    if data.exists() {
+        let copy = root.join("data/database-before-update");
+        if copy.exists() {
+            at(&copy, fs::remove_dir_all(&copy))?;
+        }
+        run(Command::new("cp").arg("-a").arg(&data).arg(&copy))?;
+    }
     for part in ["guild-desk", "site"] {
         let (new, old) = (folder.join(part), runtime.join(part));
         at(&old, fs::rename(&old, folder.join(format!("old-{part}"))))?;
