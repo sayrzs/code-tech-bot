@@ -1,5 +1,6 @@
 [workspace]
 members = ["crates/shared", "crates/bot", "crates/dashboard"]
+exclude = ["host"]
 resolver = "3"
 
 [workspace.package]

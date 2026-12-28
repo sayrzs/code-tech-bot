@@ -169,6 +169,12 @@ Ticket types ask up to 5 questions and application forms up to 15, five to a pag
 
 Members apply from the button a form posts, or with `/apply`. Answers go to the review channel, where reviewer roles accept or deny. Accepting can give a role, which must be below the highest role of the manager who set it.
 
+## One-server hosting
+
+`host/` is a small starter for panels that run a single Rust server. It runs the database, the bot and the site together from a prepared package. Every green push to `main` publishes the bot and the site as a release. To move a server to one, write its name and checksum in the server's `VERSION` file, such as `build-1a2b3c4 <contents of app.sha256>`, and restart. A download that does not match the checksum is never run, and the version already there starts instead.
+
+The starter turns `synchronous_commit` off, so saves do not wait for a slow disk. A crash can lose about the last second of changes.
+
 ## Tickets
 
 Each ticket type has its own tabs in the dashboard under Ticket panels:

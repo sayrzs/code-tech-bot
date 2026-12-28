@@ -8,6 +8,9 @@ export function proxy(request: NextRequest) {
   // The Rust service owns sign-in, data and every change.
   if (FORWARDED.test(pathname)) return NextResponse.rewrite(new URL(pathname + search, API));
 
+  // Pages are only ever read. Scanners probe them with made-up posts that would fill the log.
+  if (request.method !== "GET" && request.method !== "HEAD") return new NextResponse(null, { status: 405 });
+
   const nonce = btoa(crypto.randomUUID());
   const policy = [
     "default-src 'self'",

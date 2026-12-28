@@ -281,6 +281,11 @@ pub async fn callback(
         return Err(Reject::status(StatusCode::BAD_REQUEST));
     }
     let identity = finish(state, code).await.map_err(|error| {
+        if error.to_string().contains("401 Unauthorized") {
+            tracing::error!(
+                "Discord refused DISCORD_CLIENT_SECRET, so nobody can sign in. Copy the current secret from the OAuth2 page of the Discord developer portal"
+            );
+        }
         tracing::info!(%error, "login failed");
         Reject::status(StatusCode::BAD_REQUEST)
     })?;

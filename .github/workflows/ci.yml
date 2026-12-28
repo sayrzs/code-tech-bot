@@ -56,3 +56,33 @@ jobs:
         run: |
           cargo install cargo-audit --locked
           cargo audit
+  release:
+    if: github.event_name == 'push'
+    needs: [web, check]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci && npm run build
+        working-directory: web
+      - run: cargo build --locked --release -p guild-dashboard
+      - name: Pack the bot and the site
+        run: |
+          mkdir app
+          cp target/release/guild-desk app/
+          cp -r web/.next/standalone app/site
+          rm -rf app/site/node_modules/sharp app/site/node_modules/@img app/site/node_modules/@emnapi
+          tar -czf app.tar.gz -C app guild-desk site
+          sha256sum app.tar.gz | cut -d ' ' -f 1 > app.sha256
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=build-$(git rev-parse --short=7 HEAD)
+          gh release create "$version" app.tar.gz app.sha256 --target "$GITHUB_SHA" --title "$version" --notes "$(git log -1 --format=%s)"
