@@ -141,7 +141,9 @@ fn unpack(root: &Path, version: &str) -> Result<PathBuf> {
 /// The database listens on a socket inside this server only, never on a port.
 fn database(root: &Path, runtime: &Path) -> Result<(Child, String)> {
     let data = root.join("data/database");
-    let sockets = root.join("data/socket");
+    // Outside this folder: a socket in here makes the panel's backups fail.
+    let sockets = std::env::temp_dir().join("guild-desk");
+    let _ = fs::remove_dir_all(root.join("data/socket"));
     if !data.join("PG_VERSION").exists() {
         at(&data, fs::create_dir_all(root.join("data")))?;
         run(Command::new("cp")
